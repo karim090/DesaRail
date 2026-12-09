@@ -1,4 +1,4 @@
-# DesaRail's own development rail (dogfooding), pinned to v0.1.2. The reusables in this same
+# DesaRail's own development rail (dogfooding), pinned to 6095271 (main with fix A). The reusables in this same
 # repo are agent.yml/queue.yml/guards.yml, so the wrappers are rail-*.yml and the variables
 # RAIL_AGENT_WORKFLOW=rail-agent.yml / RAIL_QUEUE_WORKFLOW=rail-queue.yml point the queue at them.
 name: Guards
