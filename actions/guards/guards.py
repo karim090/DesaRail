@@ -112,7 +112,7 @@ def only_imports_removed(patch):
     GitHub's `patch` has no file headers, so every line starting with `-` is a removed line.
     """
     removed = [line[1:] for line in (patch or "").splitlines() if line.startswith("-")]
-    return bool(removed) and all(IMPORT_LINE.match(line) for line in removed)
+    return bool(removed) and all(";" not in line and IMPORT_LINE.match(line) for line in removed)
 
 
 def tests_touched(files):

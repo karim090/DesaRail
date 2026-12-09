@@ -123,6 +123,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(t([renamed]), ["tests/test_calc.py"])
         multi = "@@ -1 +1 @@\n-from calc import (\n+from calc import mean"
         self.assertEqual(t([f("tests/test_calc.py", deletions=1, patch=multi)]), ["tests/test_calc.py"])
+        semi = "@@ -1 +1 @@\n-import os; self.assertTrue(x)\n+import os"
+        self.assertEqual(t([f("tests/test_calc.py", deletions=1, patch=semi)]), ["tests/test_calc.py"])
 
     def test_weakening_a_test_turns_the_check_red(self):
         faults = decide(pr(), [f("tests/test_x.py", deletions=3)])
