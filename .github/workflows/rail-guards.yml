@@ -1,0 +1,30 @@
+# DesaRail's own development rail (dogfooding), pinned to v0.1.1. The reusables in this same
+# repo are agent.yml/queue.yml/guards.yml, so the wrappers are rail-*.yml and the variables
+# RAIL_AGENT_WORKFLOW=rail-agent.yml / RAIL_QUEUE_WORKFLOW=rail-queue.yml point the queue at them.
+name: Guards
+
+# DesaRail wrapper: only events and permissions. The logic lives in DesaRail.
+# `pull_request_target` on purpose: GitHub runs this file as it is on the base branch, so a
+# PR cannot change the guard that judges it. Do not switch it to `pull_request`.
+# Add the `guards / guards` and `guards / red-green` checks to the branch ruleset as required
+# only after seeing them run once: a required check that never runs blocks every PR.
+on:
+  pull_request_target:
+    types: [opened, synchronize, edited, reopened]
+
+# One verdict per PR: a new push or body edit supersedes the previous run.
+concurrency:
+  group: guards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Ceiling for the reusable's jobs; each one lowers it. No `secrets:` are passed on purpose.
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+
+jobs:
+  guards:
+    # Replace `@v0` with the full commit sha of the DesaRail release you reviewed. The
+    # reusable checks out its own scripts at that same sha.
+    uses: karim090/DesaRail/.github/workflows/guards.yml@f11b9695f91c1fa07c154e48f6ee530063335225
