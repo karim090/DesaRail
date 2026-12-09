@@ -33,7 +33,7 @@ jobs:
   queue:
     # Replace v0 with the full commit sha of the DesaRail release you reviewed: this workflow
     # receives your secrets, and a tag can be moved.
-    uses: karim090/DesaRail/.github/workflows/queue.yml@0d9d9b3b4b80893cf04f2318659cc19de22f9475
+    uses: karim090/DesaRail/.github/workflows/queue.yml@6095271050afd23eb9ee591757229168f31b0685
     with:
       dry_run: ${{ inputs.dry_run == true }}
     secrets: inherit

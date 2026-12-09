@@ -27,4 +27,4 @@ jobs:
   guards:
     # Replace `@v0` with the full commit sha of the DesaRail release you reviewed. The
     # reusable checks out its own scripts at that same sha.
-    uses: karim090/DesaRail/.github/workflows/guards.yml@0d9d9b3b4b80893cf04f2318659cc19de22f9475
+    uses: karim090/DesaRail/.github/workflows/guards.yml@6095271050afd23eb9ee591757229168f31b0685

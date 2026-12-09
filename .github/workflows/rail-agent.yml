@@ -44,7 +44,7 @@ jobs:
   agent:
     # Replace @v0 with the FULL commit sha of the DesaRail release you reviewed. This workflow
     # receives your secrets (secrets: inherit): whoever can move a tag controls what runs with them.
-    uses: karim090/DesaRail/.github/workflows/agent.yml@0d9d9b3b4b80893cf04f2318659cc19de22f9475
+    uses: karim090/DesaRail/.github/workflows/agent.yml@6095271050afd23eb9ee591757229168f31b0685
     with:
       issue: ${{ inputs.issue }}
       type: ${{ inputs.type }}
