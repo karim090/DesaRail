@@ -1,4 +1,4 @@
-# DesaRail's own development rail (dogfooding), pinned to v0.1.1. The reusables in this same
+# DesaRail's own development rail (dogfooding), pinned to v0.1.2. The reusables in this same
 # repo are agent.yml/queue.yml/guards.yml, so the wrappers are rail-*.yml and the variables
 # RAIL_AGENT_WORKFLOW=rail-agent.yml / RAIL_QUEUE_WORKFLOW=rail-queue.yml point the queue at them.
 # Copy to .github/workflows/queue.yml in the consuming repo. Events and permissions only: the
@@ -33,7 +33,7 @@ jobs:
   queue:
     # Replace v0 with the full commit sha of the DesaRail release you reviewed: this workflow
     # receives your secrets, and a tag can be moved.
-    uses: karim090/DesaRail/.github/workflows/queue.yml@f11b9695f91c1fa07c154e48f6ee530063335225
+    uses: karim090/DesaRail/.github/workflows/queue.yml@0d9d9b3b4b80893cf04f2318659cc19de22f9475
     with:
       dry_run: ${{ inputs.dry_run == true }}
     secrets: inherit
