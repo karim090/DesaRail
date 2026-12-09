@@ -544,7 +544,10 @@ def has_guards(checks):
     return any(_is_guards(c["name"]) for c in checks)
 
 
-_SHA = re.compile(r"(?<![0-9a-zA-Z])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9a-zA-Z])")
+# A bare token needs a letter so plain numbers do not pass; after "commit"/"sha" any hex counts:
+# about 1 in 27 seven-char sha prefixes has no letter at all (6900525 is a real one).
+_SHA = re.compile(r"(?<![0-9a-zA-Z])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9a-zA-Z])"
+                  r"|(?i:\b(?:commit|sha)\b)\W{0,3}[0-9a-f]{7,40}(?![0-9a-zA-Z])")
 _RED_WORD = re.compile(r"(?i)\bred\b")
 _GREEN_WORD = re.compile(r"(?i)\bgreen\b")
 

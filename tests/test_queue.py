@@ -198,6 +198,16 @@ class PrBody(unittest.TestCase):
         body = BLOCK_OK + "\n## Test\nRED (sha 3fa9c1d): FAILED\nGREEN after: ok\n"
         self.assertEqual(q.pr_body_missing(body, True), [])
 
+    def test_all_digit_sha_after_commit_counts(self):
+        # A real agent PR cited "commit 6900525": a sha prefix with no a-f letter must still count.
+        body = BLOCK_OK + "\n## RED (test commit 6900525, before the fix)\nFAILED\n## GREEN\nOK\n"
+        self.assertEqual(q.pr_body_missing(body, True), [])
+
+    def test_plain_number_is_not_a_sha(self):
+        # Without "commit"/"sha" before it, an all-digit number (a count, a run id) is not a sha.
+        body = BLOCK_OK + "\nRED: Ran 1234567 tests, FAILED\nGREEN: OK\n"
+        self.assertEqual(q.pr_body_missing(body, True), ["sha the red test ran against"])
+
     def test_red_inside_another_word_does_not_count(self):
         # In English "red" hides in "covered", "required"...: a substring check is toothless.
         body = BLOCK_OK + "\nCovered and required, sha 3fa9c1d, evergreen\n"
