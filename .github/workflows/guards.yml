@@ -27,10 +27,14 @@ env:
   RAIL_VOCABULARY: ${{ vars.RAIL_VOCABULARY }}
 
 jobs:
-  # First, on a GitHub-hosted runner: refuse a self-hosted RAIL_RUNS_ON on a public repository
-  # (anyone's PR could run code on your machines). Every other job runs on the label it outputs.
+  # First: refuse a self-hosted RAIL_RUNS_ON on a public repository (anyone's PR could run code on
+  # your machines). Every other job runs on the label it outputs. This job itself runs on RAIL_RUNS_ON
+  # unless the event says the repo is public, so a private repo never pays for a GitHub-hosted job.
+  # That is safe because it only runs DesaRail's own code (workflow_sha), never the PR's, and
+  # runner.py checks the visibility again by API there. Some events (schedule) carry no repository:
+  # they go to RAIL_RUNS_ON too. Compared to 'public' on purpose: in expressions `null == false`.
   runner:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || vars.RAIL_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -50,11 +54,12 @@ jobs:
         run: python3 -I .desarail/actions/runner/runner.py "${{ github.repository }}"
 
   # `if: always()`: if `runner` failed this job must FAIL, not be skipped (a skipped required
-  # check counts as success). It only reads the API, so falling back to a GitHub-hosted runner is safe.
+  # check counts as success). It only reads the API, so the fallback (same rule as the runner job,
+  # without the visibility check) is safe on either kind of runner.
   guards:
     needs: runner
     if: always()
-    runs-on: ${{ needs.runner.outputs.label || 'ubuntu-latest' }}
+    runs-on: ${{ needs.runner.outputs.label || (github.event.repository.visibility == 'public' && 'ubuntu-latest' || vars.RAIL_RUNS_ON || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -190,8 +195,8 @@ jobs:
     name: red-green
     needs: [runner, resolve, red, green]
     if: always()
-    # Only reads job results: never needs the self-hosted runner.
-    runs-on: ubuntu-latest
+    # Only reads job results, never PR code: safe on either kind of runner. Same fallback as guards.
+    runs-on: ${{ needs.runner.outputs.label || (github.event.repository.visibility == 'public' && 'ubuntu-latest' || vars.RAIL_RUNS_ON || 'ubuntu-latest') }}
     timeout-minutes: 5
     # Only to post the evidence comment: this job never runs PR code.
     permissions:

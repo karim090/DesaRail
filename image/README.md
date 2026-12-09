@@ -89,7 +89,9 @@ label jobs target.
 ### 4. Point DesaRail at it
 
 Set the repository (or organization) variable `RAIL_RUNS_ON=desarail-runners`. The agent, queue
-and guards reusables all use `runs-on: ${{ vars.RAIL_RUNS_ON || 'ubuntu-latest' }}`.
+and guards reusables run every job on it (the first job checks that the repository is private;
+on a public repo it refuses). With a private repo and this variable set, no job uses a
+GitHub-hosted runner.
 
 ```bash
 kubectl get autoscalingrunnersets -n arc-runners

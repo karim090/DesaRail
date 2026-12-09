@@ -23,10 +23,14 @@ env:
   RAIL_VOCABULARY: ${{ vars.RAIL_VOCABULARY }}
 
 jobs:
-  # First, on a GitHub-hosted runner: refuse a self-hosted RAIL_RUNS_ON on a public repository
-  # (anyone's PR could run code on your machines). Every other job runs on the label it outputs.
+  # First: refuse a self-hosted RAIL_RUNS_ON on a public repository (anyone's PR could run code on
+  # your machines). Every other job runs on the label it outputs. This job itself runs on RAIL_RUNS_ON
+  # unless the event says the repo is public, so a private repo never pays for a GitHub-hosted job.
+  # That is safe because it only runs DesaRail's own code (workflow_sha), never the PR's, and
+  # runner.py checks the visibility again by API there. Some events (schedule) carry no repository:
+  # they go to RAIL_RUNS_ON too. Compared to 'public' on purpose: in expressions `null == false`.
   runner:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || vars.RAIL_RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read

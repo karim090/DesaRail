@@ -13,8 +13,10 @@ the next one relies on.
   ([GitHub Docs: secure use reference](https://docs.github.com/en/actions/reference/security/secure-use),
   [adding self-hosted runners](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners)).
   In a **public** repo leave `RAIL_RUNS_ON` unset. The reusables enforce this: their first job
-  runs on a GitHub-hosted runner and fails if the repository is public and `RAIL_RUNS_ON` is not a
-  GitHub-hosted label, before anything runs on your infrastructure.
+  fails if the repository is public and `RAIL_RUNS_ON` is not a GitHub-hosted label, before any
+  pull request code runs on your infrastructure. That first job only runs DesaRail's own code. It
+  goes to a GitHub-hosted runner when the event says the repo is public, and to `RAIL_RUNS_ON`
+  otherwise, so a private repo with its own runners uses no GitHub-hosted minutes at all.
 - **Required checks need a plan that has them.** The guards only stop a PR when `main` is
   protected and `guards / guards` is a required check (section 6). GitHub Free has no rulesets on
   private repositories (creating one answers 403 "Upgrade to GitHub Pro or make this repository
