@@ -7,7 +7,9 @@ Prints one line per item: `ok`, `missing`, `unverified` (could not be read: not 
 missing) or `info` (worth knowing, nothing to fix). Exit 1 if anything is missing. The auto-merge safety check is the SAME function the
 queue runs before dispatching (agent_queue.preflight): the doctor and the queue cannot disagree.
 """
+import base64
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,7 +18,9 @@ sys.path.insert(0, os.path.join(HERE, "..", "actions", "runner"))
 import agent_queue  # noqa: E402
 import runner  # noqa: E402
 
-WORKFLOWS = ("agent.yml", "queue.yml", "guards.yml")
+# A wrapper is a workflow that calls DesaRail's reusable with `uses:`. In DesaRail's own repo
+# agent.yml/queue.yml/guards.yml ARE the reusables, so a file name alone proves nothing.
+REUSABLES = ("agent", "queue", "guards")
 LABELS = (agent_queue.AGENT, agent_queue.IN_PROGRESS, agent_queue.BLOCKED, agent_queue.PAUSED, "bug")
 CLAUDE_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 OK, MISSING, UNVERIFIED, INFO = "ok", "missing", "unverified", "info"
@@ -31,6 +35,55 @@ def names(listing, key):
     return {x.get("name") for x in listing if isinstance(x, dict)}
 
 
+def calls_reusable(text, which):
+    """True if the workflow text calls DesaRail's `which` reusable (any owner: forks too). Pure."""
+    pattern = r"^\s*uses:\s*[\w.-]+/DesaRail/\.github/workflows/" + re.escape(which) + r"\.yml@\S+"
+    return bool(re.search(pattern, text or "", re.M | re.I))
+
+
+def file_text(get, repo, path, ref):
+    """Decoded text of a file on `ref`, or None if it could not be read."""
+    found = get(f"repos/{repo}/contents/{path}?ref={ref}")
+    if not isinstance(found, dict) or not isinstance(found.get("content"), str):
+        return None
+    try:
+        return base64.b64decode(found["content"]).decode("utf-8", "replace")
+    except ValueError:
+        return None
+
+
+def wrapper_rows(repo, branch, get, values):
+    """Rows for the three wrappers. agent/queue: the file the queue uses (RAIL_AGENT_WORKFLOW /
+    RAIL_QUEUE_WORKFLOW, default agent.yml / queue.yml) must call the reusable. guards: no
+    variable; any workflow in .github/workflows/ that calls it."""
+    out, hint = [], "copy it from templates/workflows/ (scripts/install.py does it)"
+    names = {"agent": (agent_queue.agent_workflow(values), "RAIL_AGENT_WORKFLOW"),
+             "queue": (agent_queue.queue_workflow(values), "RAIL_QUEUE_WORKFLOW")}
+    for which, (name, var) in names.items():
+        if name is None:
+            out.append((MISSING, f"{which} wrapper", f"{var} must be a bare .yml file name"))
+            continue
+        item = f".github/workflows/{name}"
+        text = file_text(get, repo, item, branch)
+        if text is None:
+            out.append((MISSING, item, hint + (f" (or set {var} to your file name)" if name == f"{which}.yml" else "")))
+        elif not calls_reusable(text, which):
+            out.append((MISSING, item, f"exists but does not call DesaRail's {which}.yml: if your wrapper "
+                        f"has another name, set {var} to it"))
+        else:
+            out.append((OK, item, f"calls DesaRail's {which}.yml"))
+    listing = get(f"repos/{repo}/contents/.github/workflows?ref={branch}")
+    if not isinstance(listing, list):
+        out.append((UNVERIFIED, "guards wrapper", "could not list .github/workflows/"))
+        return out
+    files = sorted(f.get("name", "") for f in listing if isinstance(f, dict)
+                   and re.search(r"\.ya?ml$", f.get("name", "")))
+    found = [n for n in files if calls_reusable(file_text(get, repo, f".github/workflows/{n}", branch), "guards")]
+    out.append((OK, "guards wrapper", f".github/workflows/{found[0]} calls DesaRail's guards.yml") if found
+               else (MISSING, "guards wrapper", "no workflow in .github/workflows/ calls DesaRail's guards.yml: " + hint))
+    return out
+
+
 def diagnose(repo, get):
     """[(status, item, hint)]. `get(path)` returns parsed JSON or None. Pure given `get`."""
     out = []
@@ -39,10 +92,10 @@ def diagnose(repo, get):
         return [(UNVERIFIED, "repository", f"could not read {repo}: is gh logged in with access to it?")]
     branch = info.get("default_branch") or "main"
 
-    for wf in WORKFLOWS:
-        found = get(f"repos/{repo}/contents/.github/workflows/{wf}?ref={branch}")
-        out.append((OK if isinstance(found, dict) else MISSING, f".github/workflows/{wf}",
-                    "copy it from templates/workflows/ (scripts/install.py does it)"))
+    variables = get(f"repos/{repo}/actions/variables?per_page=30")
+    values = ({v.get("name"): v.get("value") for v in variables.get("variables", [])}
+              if isinstance(variables, dict) else None)
+    out += wrapper_rows(repo, branch, get, values or {})
 
     labels = names(get(f"repos/{repo}/labels?per_page=100"), None)
     for label in LABELS:
@@ -51,9 +104,6 @@ def diagnose(repo, get):
         else:
             out.append((OK if label in labels else MISSING, f"label {label}", "scripts/install.py creates it"))
 
-    variables = get(f"repos/{repo}/actions/variables?per_page=30")
-    values = ({v.get("name"): v.get("value") for v in variables.get("variables", [])}
-              if isinstance(variables, dict) else None)
     secrets = names(get(f"repos/{repo}/actions/secrets?per_page=100"), "secrets")
     org_note = " (repo level; organization-level values are not checked)"
 
@@ -87,8 +137,10 @@ def diagnose(repo, get):
         why = agent_queue.preflight(*agent_queue.read_preflight(repo, bot, get))
         if why:
             # Not an error with auto-merge off, but the reviewer should know the guards only warn.
-            out.append((INFO, "ruleset", f"{why}: the guards report on each PR but block nothing; "
-                        "whoever merges reads them (private repos on GitHub Free have no rulesets)"))
+            later = ("create the ruleset after `guards` has run once on a PR (scripts/install.py does it)")
+            out.append((INFO, "ruleset", f"{why}: the guards report on each PR but block nothing. " + (
+                "Private repos on GitHub Free have no rulesets; on a plan that has them, " + later
+                if info.get("private") else "Public repo: " + later)))
     else:
         if not info.get("allow_auto_merge"):
             out.append((MISSING, "repo setting 'Allow auto-merge'", "Settings → General → Allow auto-merge"))

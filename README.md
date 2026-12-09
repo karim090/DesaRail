@@ -29,7 +29,9 @@ Before you start:
   - **GitHub Pro** (USD 4/month at the time of writing; check github.com/pricing): rulesets on
     private repos, so auto-merge can stay on.
   - **Public repo** with GitHub-hosted runners (`ubuntu-latest`): rulesets on Free, auto-merge can
-    stay on. Self-hosted runners are not allowed there.
+    stay on. Self-hosted runners are not allowed there. GitHub blocks `pull_request_target` on
+    public repos by default, so the guards wrapper needs an Actions policy that allows it
+    (`docs/setup.md`, section 6).
 - **Quota.** With a subscription credential, the queue's runs consume the same usage windows
   (5-hour and weekly) as your own use of that subscription.
 - **Your own identity and credentials.** DesaRail ships no credentials and there is no shared
@@ -63,7 +65,10 @@ them, or "fixes" a test by deleting it.
 1. Read [`docs/setup.md`](docs/setup.md) and register your GitHub App (or `scripts/install.py` for
    the repo side).
 2. Copy `templates/workflows/*.yml` to `.github/workflows/` and `templates/ISSUE_TEMPLATE/agent.yml`
-   to `.github/ISSUE_TEMPLATE/` in your repo.
+   to `.github/ISSUE_TEMPLATE/` in your repo, replacing `@v0` with the full commit sha of the latest
+   tag on [Releases](https://github.com/karim090/DesaRail/releases)
+   (`gh api repos/karim090/DesaRail/commits/<tag> --jq .sha`). Or let `scripts/install.py` do it
+   (see `docs/setup.md`, "Quick install").
 3. Set the secrets and variables (at least `RAIL_APP_CLIENT_ID` + `RAIL_APP_PRIVATE_KEY`, or
    `AGENT_GH_TOKEN`; one model credential; `RAIL_ADMINS`; `RAIL_BOT`).
 4. Add a `CLAUDE.md` that says how to run your tests.
