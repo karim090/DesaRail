@@ -111,6 +111,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(t([f("app/test_utils_helper.md", deletions=5), f("src/contest.py", deletions=5),
                             f("src/latest/app.py", deletions=5)]), [])
 
+    def test_import_only_changes_do_not_count(self):
+        t = guards.tests_touched
+        imp = "@@ -1,2 +1,2 @@\n-from calc import mean\n+from calc import mean, median\n x = 1"
+        self.assertEqual(t([f("tests/test_calc.py", deletions=1, patch=imp)]), [])
+        both = imp + "\n-    assert mean([1]) == 1"
+        self.assertEqual(t([f("tests/test_calc.py", deletions=2, patch=both)]), ["tests/test_calc.py"])
+        self.assertEqual(t([f("tests/test_calc.py", deletions=1)]), ["tests/test_calc.py"])
+        self.assertEqual(t([f("tests/test_calc.py", "removed", 1, patch=imp)]), ["tests/test_calc.py"])
+        renamed = f("tests/test_c.py", "renamed", 1, patch=imp, previous_filename="tests/test_calc.py")
+        self.assertEqual(t([renamed]), ["tests/test_calc.py"])
+        multi = "@@ -1 +1 @@\n-from calc import (\n+from calc import mean"
+        self.assertEqual(t([f("tests/test_calc.py", deletions=1, patch=multi)]), ["tests/test_calc.py"])
+        semi = "@@ -1 +1 @@\n-import os; self.assertTrue(x)\n+import os"
+        self.assertEqual(t([f("tests/test_calc.py", deletions=1, patch=semi)]), ["tests/test_calc.py"])
+
     def test_weakening_a_test_turns_the_check_red(self):
         faults = decide(pr(), [f("tests/test_x.py", deletions=3)])
         self.assertTrue(any(x.startswith(guards.PREFIX_TESTS) for x in faults), faults)

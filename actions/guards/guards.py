@@ -103,6 +103,18 @@ def size(pr, files):
     return lines, pr.get("changed_files", 0) - len(certs)
 
 
+IMPORT_LINE = re.compile(r"^\s*(import\s+\S.*|from\s+\S+\s+import\s+[^(\s].*)$")
+
+
+def only_imports_removed(patch):
+    """True when the patch removes lines and every removed line is a one-line Python import. Pure.
+
+    GitHub's `patch` has no file headers, so every line starting with `-` is a removed line.
+    """
+    removed = [line[1:] for line in (patch or "").splitlines() if line.startswith("-")]
+    return bool(removed) and all(";" not in line and IMPORT_LINE.match(line) for line in removed)
+
+
 def tests_touched(files):
     """Paths of existing test files the PR deletes, renames or modifies removing lines. Pure.
 
@@ -114,7 +126,8 @@ def tests_touched(files):
         status = f.get("status")
         if not (TEST_FILE.search(name) or (status == "renamed" and TEST_FILE.search(previous))):
             continue
-        if status in ("removed", "renamed") or (status != "added" and f.get("deletions", 0) > 0):
+        if status in ("removed", "renamed") or (status != "added" and f.get("deletions", 0) > 0
+                                                and not only_imports_removed(f.get("patch"))):
             out.append(previous if status == "renamed" and previous else name)
     return out
 
