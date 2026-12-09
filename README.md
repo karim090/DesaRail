@@ -128,6 +128,11 @@ Security model and what is **not** covered: [`SECURITY.md`](SECURITY.md).
 CI runs the unit tests and `scripts/check_clean.sh` (generic hygiene patterns + gitleaks).
 Maintainers also run a private layer of that check locally before publishing.
 
+## Author
+
+Karim Brizuela — karim090@gmail.com. Security reports go through GitHub's private
+vulnerability reporting instead (see [`SECURITY.md`](SECURITY.md)).
+
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
