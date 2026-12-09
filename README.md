@@ -63,7 +63,10 @@ them, or "fixes" a test by deleting it.
 1. Read [`docs/setup.md`](docs/setup.md) and register your GitHub App (or `scripts/install.py` for
    the repo side).
 2. Copy `templates/workflows/*.yml` to `.github/workflows/` and `templates/ISSUE_TEMPLATE/agent.yml`
-   to `.github/ISSUE_TEMPLATE/` in your repo.
+   to `.github/ISSUE_TEMPLATE/` in your repo, replacing `@v0` with the full commit sha of the latest
+   tag on [Releases](https://github.com/karim090/DesaRail/releases)
+   (`gh api repos/karim090/DesaRail/commits/<tag> --jq .sha`). Or let `scripts/install.py` do it
+   (see `docs/setup.md`, "Quick install").
 3. Set the secrets and variables (at least `RAIL_APP_CLIENT_ID` + `RAIL_APP_PRIVATE_KEY`, or
    `AGENT_GH_TOKEN`; one model credential; `RAIL_ADMINS`; `RAIL_BOT`).
 4. Add a `CLAUDE.md` that says how to run your tests.

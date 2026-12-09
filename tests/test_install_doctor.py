@@ -4,6 +4,7 @@ Why these matter: the installer runs with an admin's credentials on someone else
 must never touch secrets, never overwrite what the owner already set, and change nothing on a
 second run. The doctor must call "missing" only what it actually read as missing, and judge
 auto-merge safety with the very same function the queue uses."""
+import base64
 import json
 import os
 import sys
@@ -158,6 +159,14 @@ class Install(unittest.TestCase):
         self.assertIn("other/x@v0", pinned)
 
 
+def template(which):
+    return open(os.path.join(ROOT, "templates", "workflows", f"{which}.yml")).read()
+
+
+def reusable(which):
+    return open(os.path.join(ROOT, ".github", "workflows", f"{which}.yml")).read()
+
+
 class Doctor(unittest.TestCase):
     def get_for(self, **state):
         base = {
@@ -173,10 +182,18 @@ class Doctor(unittest.TestCase):
             "users/x[bot]": {"id": 41},
             "apps/x": {"id": 900},
         }
-        for wf in doctor.WORKFLOWS:
-            base[f"repos/{REPO}/contents/.github/workflows/{wf}?ref=main"] = {}
+        base.update(self.workflows({w: template(w) for w in doctor.REUSABLES}))
         base.update(state)
         return lambda path: base.get(path)
+
+    @staticmethod
+    def workflows(files):
+        """API answers for .github/workflows/ holding `files` ({file name without .yml: text})."""
+        out = {f"repos/{REPO}/contents/.github/workflows?ref=main": [{"name": f"{n}.yml"} for n in files]}
+        for n, text in files.items():
+            out[f"repos/{REPO}/contents/.github/workflows/{n}.yml?ref=main"] = {
+                "content": base64.b64encode(text.encode()).decode()}
+        return out
 
     def statuses(self, get):
         return {item: status for status, item, _ in doctor.diagnose(REPO, get)}
@@ -216,6 +233,42 @@ class Doctor(unittest.TestCase):
         self.assertEqual(self.statuses(get)["ruleset"], doctor.INFO)
         with redirect_stdout(StringIO()):
             self.assertEqual(doctor.main([REPO], get), 0)
+
+    def test_reusables_are_not_mistaken_for_wrappers(self):
+        # DesaRail's own repo: agent/queue/guards.yml are the reusables. A doctor that only looks
+        # at file names says "ok" while the rail's real wrappers (rail-*.yml) go unchecked.
+        files = {w: reusable(w) for w in doctor.REUSABLES}
+        s = self.statuses(self.get_for(**self.workflows(files)))
+        self.assertEqual(s[".github/workflows/agent.yml"], doctor.MISSING)
+        self.assertEqual(s[".github/workflows/queue.yml"], doctor.MISSING)
+        self.assertEqual(s["guards wrapper"], doctor.MISSING)
+
+    def test_renamed_wrappers_are_found_through_the_variables(self):
+        files = {**{w: reusable(w) for w in doctor.REUSABLES},
+                 **{f"rail-{w}": template(w) for w in doctor.REUSABLES}}
+        variables = {f"repos/{REPO}/actions/variables?per_page=30": {"variables": [
+            {"name": "RAIL_ADMINS", "value": "owner"}, {"name": "RAIL_BOT", "value": "x[bot]"},
+            {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"},
+            {"name": "RAIL_AGENT_WORKFLOW", "value": "rail-agent.yml"},
+            {"name": "RAIL_QUEUE_WORKFLOW", "value": "rail-queue.yml"}]}}
+        s = self.statuses(self.get_for(**self.workflows(files), **variables))
+        self.assertEqual(s[".github/workflows/rail-agent.yml"], doctor.OK)
+        self.assertEqual(s[".github/workflows/rail-queue.yml"], doctor.OK)
+        self.assertEqual(s["guards wrapper"], doctor.OK)
+
+    def test_ruleset_hint_matches_the_repo_visibility(self):
+        # "Free has no rulesets on private repos" is wrong advice on a public repo, which can have one.
+        def hint(private):
+            get = self.get_for(**{
+                f"repos/{REPO}": {"default_branch": "main", "allow_auto_merge": True, "private": private},
+                f"repos/{REPO}/rules/branches/main": [],
+                f"repos/{REPO}/actions/variables?per_page=30": {"variables": [
+                    {"name": "RAIL_ADMINS", "value": "owner"}, {"name": "RAIL_BOT", "value": "x[bot]"},
+                    {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}, {"name": "RAIL_AUTOMERGE", "value": "false"}]}})
+            return next(h for st, item, h in doctor.diagnose(REPO, get) if item == "ruleset")
+        self.assertNotIn("GitHub Free", hint(False))
+        self.assertIn("after `guards` has run once", hint(False))
+        self.assertIn("GitHub Free", hint(True))
 
     def test_exit_code_reflects_missing(self):
         with redirect_stdout(StringIO()):

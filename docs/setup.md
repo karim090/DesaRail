@@ -43,11 +43,26 @@ the next one relies on.
 `scripts/install.py` and `scripts/doctor.py` automate the manual steps below, which stay the
 reference path:
 
-- **`install.py`** creates the labels, the variables, the wrappers and the issue template, and the
-  branch protection on `main` with `guards / guards` and `guards / red-green` required. It never
-  overwrites existing secrets. `--dry-run` prints what it would do.
-- **`doctor.py`** prints an ok / missing / could-not-verify list, using the same preflight the
-  queue runs before dispatching.
+- **`install.py`** writes the wrappers and the issue template into your clone (you commit and push
+  them), creates the labels and the variables, and prints every change it makes. It never reads
+  or sets a secret. The ruleset on `main` (`guards / guards` and `guards / red-green` required) is
+  created only once `guards` is on the default branch: a required check that never ran blocks
+  every PR. So the usual flow is to run it, push `.github/`, let `guards` run once on a PR, and run
+  it again. `--dry-run` prints what it would do.
+- **`doctor.py`** prints an ok / missing / unverified / info list, using the same preflight the
+  queue runs before dispatching. Read-only.
+
+Run both from a clone of the **target** repository, with `gh` logged in as one of its admins:
+
+```bash
+git clone https://github.com/karim090/DesaRail ~/DesaRail          # once, anywhere
+cd <your-repo-clone>
+python3 ~/DesaRail/scripts/install.py --ref <DesaRail release sha> --bot <app-slug>[bot]
+#   add --no-automerge on a private repo on GitHub Free (section 6), --admins a,b to list admins
+python3 ~/DesaRail/scripts/doctor.py <owner>/<repo>
+```
+
+`<DesaRail release sha>` is the full commit sha of the latest release's tag (section 8).
 
 ## 1. The agent's identity: your own GitHub App
 
@@ -84,11 +99,26 @@ owners — the "the bot never counts as an admin" rule and `RAIL_ADMINS` depend 
    access**; everything else No access. Webhook inactive; "Only on this account". If any of
    them is not pre-filled, set it by hand.
 3. Create it, then **install it only on the repos that use DesaRail** ("Only select repositories").
+   To add a repo to an App that is already installed: Settings → Applications → Installed GitHub
+   Apps → your App → **Configure** → "Only select repositories" → add the repo → **Save**. For an
+   organization it is the same path under the organization's Settings. The permissions do not
+   change, and nothing needs to be re-created.
 4. On the App's page, copy the **Client ID** and **generate a private key** (a `.pem` file).
 5. In each repo (or the organization):
    - variable `RAIL_APP_CLIENT_ID` = the Client ID;
    - secret `RAIL_APP_PRIVATE_KEY` = the full contents of the `.pem`;
    - variable `RAIL_BOT` = `<app-slug>[bot]` (the slug is in the App's URL).
+
+   Set secrets from the terminal, so their values never go through a web form, a chat or your
+   shell history:
+
+   ```bash
+   gh secret set RAIL_APP_PRIVATE_KEY -R <owner>/<repo> < path/to/your-app.private-key.pem
+   gh secret set CLAUDE_CODE_OAUTH_TOKEN -R <owner>/<repo>    # prompts for the value
+   gh variable set RAIL_APP_CLIENT_ID -R <owner>/<repo> --body <client-id>
+   gh variable set RAIL_BOT -R <owner>/<repo> --body '<app-slug>[bot]'
+   gh secret list -R <owner>/<repo>                           # names only, to check
+   ```
 6. Delete the `.pem` from your disk once it is stored. It is the most sensitive secret of the
    setup (see `SECURITY.md`).
 
@@ -176,6 +206,12 @@ From this repo:
 | `templates/ISSUE_TEMPLATE/agent.yml` | `.github/ISSUE_TEMPLATE/agent.yml` |
 
 Replace `@v0` with the full commit sha of the DesaRail release you reviewed (section 8).
+
+If you give the agent or queue wrapper another file name, set `RAIL_AGENT_WORKFLOW` /
+`RAIL_QUEUE_WORKFLOW` to it (section 7): the queue dispatches the agent wrapper and reads both by
+file name. Keep `name: Agent` in the agent wrapper whatever the file is called. The guards
+wrapper can have any name. DesaRail's own repo does this: there `agent.yml`, `queue.yml` and
+`guards.yml` are the reusables, so its wrappers are `rail-*.yml`.
 
 Add a `CLAUDE.md` at the root that says how to install dependencies and run the tests. If the
 agent needs extra setup (browsers, system packages), put it in `.github/desarail/prepare.sh`;
@@ -272,7 +308,9 @@ stops the queue). The wrappers pass them with `secrets: inherit`.
 ## 8. Pin your dependencies
 
 - **DesaRail by full commit sha.** The templates say `@v0`; replace it with the full sha of the
-  release you reviewed. The reusables receive your secrets (`secrets: inherit`) and `guards / guards` is
+  release you reviewed: the commit of the latest tag on
+  [Releases](https://github.com/karim090/DesaRail/releases), for example
+  `gh api repos/karim090/DesaRail/commits/v0.1.1 --jq .sha` (works for any tag). The reusables receive your secrets (`secrets: inherit`) and `guards / guards` is
   your required check: whoever can move a tag controls both. Inside a run, the reusables load
   DesaRail's composite actions from the same commit as the reusable itself
   (`job.workflow_sha`), never from a tag.
@@ -290,8 +328,9 @@ stops the queue). The wrappers pass them with `secrets: inherit`.
    opens the PR. `guards / guards` (and, for `bug`, `guards / red-green`) run.
 4. Green + auto-merge → merged → the issue closes → the queue picks the next one.
 
-Debug with `gh workflow run queue.yml -f dry_run=true`: the queue prints its decision (a
-summary line) without touching labels or dispatching.
+Debug with `gh workflow run queue.yml -f dry_run=true` (or the file name in
+`RAIL_QUEUE_WORKFLOW`, for example `gh workflow run rail-queue.yml -f dry_run=true`): the queue
+prints its decision (a summary line) without touching labels or dispatching.
 
 ## Self-hosted on Kubernetes with ARC
 
