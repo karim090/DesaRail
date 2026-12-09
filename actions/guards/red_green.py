@@ -230,7 +230,12 @@ def judge(resolve_ok, applicable, reason, has_command, files, red_result, green_
 
 
 def fence(text):
-    return "~~~~text\n" + (text or "").replace("~~~~", "~ ~ ~ ~") + "\n~~~~\n"
+    """Code block holding `text` verbatim: the fence is longer than any run of `~` in it, so the
+    output cannot close it (Python's tracebacks underline with `~~~~^^^^`). Pure."""
+    text = text or ""
+    longest = max((len(m) for m in re.findall(r"~+", text)), default=0)
+    bar = "~" * max(4, longest + 1)
+    return f"{bar}text\n{text}\n{bar}\n"
 
 
 COMMENT_MARKER = "<!-- desarail:red-green -->"

@@ -200,7 +200,17 @@ class Judge(unittest.TestCase):
             os.remove(path)
         self.assertIn("b" * 40, text)
         self.assertIn("1 failed", text)
-        self.assertNotIn("failed ~~~~", text)
+
+    def test_output_stays_verbatim_and_cannot_close_its_block(self):
+        # The comment is the bug's evidence: a traceback's `~~~~^^^` must read as it was printed,
+        # and a line of tildes in the output must not end the block and inject markdown.
+        tail = "x = f(a)\n    ~~~~^^^\n~~~~~~\n# injected heading"
+        block = rg.fence(tail)
+        bar = block.split("text\n", 1)[0]
+        self.assertIn(tail, block)
+        self.assertEqual(block.splitlines()[-1], bar)
+        inner = block.splitlines()[1:-1]
+        self.assertFalse([l for l in inner if l.strip().startswith(bar)])
 
 
 class Evidence(unittest.TestCase):
