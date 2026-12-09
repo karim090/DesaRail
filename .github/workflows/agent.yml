@@ -113,6 +113,21 @@ jobs:
           private_key: ${{ secrets.RAIL_APP_PRIVATE_KEY }}
           pat: ${{ secrets.AGENT_GH_TOKEN }}
 
+      # Commits are authored by the adopter's own identity (RAIL_BOT), not by claude[bot]:
+      # git needs its numeric user id for the noreply email.
+      - id: identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.agent_token.outputs.token }}
+          RAIL_BOT: ${{ vars.RAIL_BOT }}
+        run: |
+          if [ -z "$RAIL_BOT" ]; then
+            echo "::error::variable RAIL_BOT is not set: the agent's commits need its identity (docs/setup.md)"; exit 1
+          fi
+          id=$(gh api "users/$RAIL_BOT" --jq .id) || { echo "::error::cannot read user $RAIL_BOT: check RAIL_BOT"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "commits as $RAIL_BOT (id $id)"
+
       # Optional per-repo preparation (dependencies, browsers). If it fails the agent still
       # runs and is expected to say so in its PR.
       - if: hashFiles('.github/desarail/prepare.sh') != ''
@@ -153,6 +168,8 @@ jobs:
           # The agent identity (App or bot), never a human admin; without the Workflows
           # permission it cannot push .github/workflows/.
           github_token: ${{ steps.agent_token.outputs.token }}
+          bot_id: ${{ steps.identity.outputs.id }}
+          bot_name: ${{ vars.RAIL_BOT }}
           # With `prompt` the action runs in automation mode; empty keeps the @claude mode.
           prompt: |-
             ${{ github.event_name == 'workflow_dispatch' && format('Resolve issue #{0} of {1} (read it with: gh issue view {0}). Follow CLAUDE.md if the repo has one. Commit your work on a local branch named agent/issue-{0}. If origin/agent-partial/issue-{0} exists, it holds the work of a previous run that was cut short: start agent/issue-{0} from that branch, read git log and git diff against origin/main, and continue from there. Validate what you change. Do NOT push and do NOT open the PR: when you are done, write the PR body to the file .desarail-pr.md at the repository root (do not commit it); after you finish, the workflow pushes agent/issue-{0}, opens the PR against main with "Closes #{0}" and {3}. Never touch secrets or secret files. Do not modify .github/, CLAUDE.md, AGENTS.md, .claude/ or CODEOWNERS: the guards reject it. Do not delete, skip or weaken existing tests. Run every command in the foreground and wait for it: if you end your turn waiting for a notification, the run is cut without a PR. If you cannot finish, comment on the issue what is missing and why. The PR body (.desarail-pr.md) has three headings: "## What changes" (in plain language), "## Out of scope" and "## What I did NOT do" (and why). If the issue has the label bug, also include the RED output of the new test with the commit sha it ran against, and the GREEN output after the fix. {4}{2}', inputs.issue, github.repository, vars.RAIL_PROMPT_EXTRA, vars.RAIL_AUTOMERGE == 'false' && (vars.RAIL_REVIEWER && format('asks @{0} to review it', vars.RAIL_REVIEWER) || 'leaves it for a human to review') || 'enables auto-merge', format('Task type: {0}. ', fromJSON('{"doc":"doc: documentation only, do not touch code.","fix":"fix: a test that reproduces the bug plus the minimal fix.","feature":"feature.","infra":"infra: CI, build and deployment files only, do not touch the application.","analysis":"analysis: investigate, measure and propose in an issue comment; do NOT open a PR unless it only adds documentation.","rescue":"rescue: the PR for this issue already exists and is stuck (conflict with main or failing checks). Do NOT open a new PR and do not change auto-merge. Check out agent/issue-N (git fetch origin; git checkout agent/issue-N), rebase on origin/main, resolve conflicts keeping what is already on main, run the tests, find out why the failing checks failed, and commit. Do NOT push: the workflow pushes agent/issue-N with --force-with-lease after you finish. If you cannot, comment on the PR why."}')[inputs.type || 'feature'])) || '' }}
@@ -196,11 +213,13 @@ jobs:
         shell: bash
         env:
           BRANCH: agent-partial/issue-${{ inputs.issue }}
+          BOT: ${{ vars.RAIL_BOT }}
+          BOT_ID: ${{ steps.identity.outputs.id }}
           TOKEN: ${{ steps.publish_token.outputs.token }}
           URL: https://github.com/${{ github.repository }}.git
         run: |
           git add -A
-          git -c user.name=desarail -c user.email=desarail@users.noreply.github.com \
+          git -c "user.name=$BOT" -c "user.email=$BOT_ID+$BOT@users.noreply.github.com" \
             commit -qm "partial: run ${{ github.run_id }} cut without a PR" || true
           if [ "$(git rev-parse HEAD)" = "${{ github.sha }}" ]; then
             echo "nothing to save"

@@ -79,7 +79,27 @@ class Install(unittest.TestCase):
     def test_never_touches_secrets(self):
         fake = FakeGh()
         run_install(fake, "--ref", "a" * 40, "--bot", "x[bot]")
-        self.assertFalse([c for c in fake.calls if "secret" in c or any("secrets" in x for x in c)])
+        # Listing secret NAMES (a plain GET; the API never returns values) is how it tells what is
+        # missing. Any write to secrets, or the `gh secret` command, is out.
+        touching = [c for c in fake.calls if "secret" in c or ("-X" in c and any("secrets" in x for x in c))]
+        self.assertFalse(touching)
+
+    def test_reports_what_it_changed(self):
+        # Run for real on someone's repo, the admin must see every change it made, not only plans.
+        _, out = run_install(FakeGh(), "--bot", "x[bot]")
+        self.assertIn("done: gh label create agent", out)
+        self.assertIn("done: gh variable set RAIL_BOT", out)
+
+    def test_manual_steps_skip_what_is_already_done(self):
+        # A list that repeats finished steps trains people to skip it, including the steps that matter.
+        rows = [(doctor.OK, "agent identity", ""), (doctor.MISSING, "Claude credential", "")]
+        text = install.manual(REPO, "doctor.py", rows, on_branch=True)
+        self.assertNotIn("GitHub App", text)
+        self.assertNotIn("Commit and push", text)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", text)
+        unread = install.manual(REPO, "doctor.py", [(doctor.UNVERIFIED, "agent identity", "")], False)
+        self.assertIn("GitHub App", unread)  # could not read it: not the same as done
+        self.assertIn("Commit and push", unread)
 
     def test_second_run_changes_nothing(self):
         fake = FakeGh(labels=install.LABELS, variables={"RAIL_ADMINS": "owner", "RAIL_BOT": "x[bot]"},
@@ -184,6 +204,18 @@ class Doctor(unittest.TestCase):
                 {"name": "RAIL_ADMINS", "value": "o"}, {"name": "RAIL_BOT", "value": "x[bot]"},
                 {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}, {"name": "RAIL_RUNS_ON", "value": "arc"}]}})
         self.assertEqual(self.statuses(get)["runner"], doctor.MISSING)
+
+    def test_free_private_repo_with_automerge_off_is_info_not_error(self):
+        # GitHub Free has no rulesets on private repos. With RAIL_AUTOMERGE=false that is the
+        # documented setup: the doctor must say the guards only warn, and still exit 0.
+        get = self.get_for(**{
+            f"repos/{REPO}/rules/branches/main": [],
+            f"repos/{REPO}/actions/variables?per_page=30": {"variables": [
+                {"name": "RAIL_ADMINS", "value": "owner"}, {"name": "RAIL_BOT", "value": "x[bot]"},
+                {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}, {"name": "RAIL_AUTOMERGE", "value": "false"}]}})
+        self.assertEqual(self.statuses(get)["ruleset"], doctor.INFO)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(doctor.main([REPO], get), 0)
 
     def test_exit_code_reflects_missing(self):
         with redirect_stdout(StringIO()):

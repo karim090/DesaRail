@@ -16,8 +16,9 @@ the next one relies on.
   runs on a GitHub-hosted runner and fails if the repository is public and `RAIL_RUNS_ON` is not a
   GitHub-hosted label, before anything runs on your infrastructure.
 - **Required checks need a plan that has them.** The guards only stop a PR when `main` is
-  protected and `guards / guards` is a required check (section 6). Private repositories on the Free plan
-  may not get rulesets or protected branches — verify for your plan
+  protected and `guards / guards` is a required check (section 6). GitHub Free has no rulesets on
+  private repositories (creating one answers 403 "Upgrade to GitHub Pro or make this repository
+  public"); see "Private repo on GitHub Free" in section 6
   ([GitHub Docs: converting branch protections to rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/converting-branch-protections-to-rulesets),
   [managing a branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule)).
   Without them the guards still run and report, but they warn and do not stop anything; the
@@ -34,7 +35,8 @@ the next one relies on.
 > **Hard precondition: a protected `main` with required checks.** The agent's identity has `contents: write`.
 > Without branch protection or a ruleset on `main` that requires a pull request and the `guards / guards`
 > check, the agent can push straight to `main` or merge its own PR, and the guards are only advice.
-> Do not add the `agent` label to anything before section 6 is in place.
+> Do not add the `agent` label to anything before section 6 is in place, or, on a private repo on
+> GitHub Free, before `RAIL_AUTOMERGE=false` is set (section 6 says what that leaves open).
 
 ## Quick install
 
@@ -210,6 +212,18 @@ dispatch with auto-merge on while `guards / guards` is not required.
 
 Add each check to the ruleset **only after you have seen it run once on a PR**. A required check
 that never reports blocks every PR forever, with no error anywhere.
+
+### Private repo on GitHub Free
+
+Free has no rulesets on private repositories, so this section cannot be done there. Three options:
+
+| Setup | Auto-merge | What it costs you |
+|---|---|---|
+| Private repo on Free, `RAIL_AUTOMERGE=false` (**default for this case**; `install.py --no-automerge`) | off | Every agent PR waits for a human. The guards run and comment on each PR but block nothing: read them before merging. Nothing stops the agent's identity from pushing to `main` except the prompt and your review of the result, so watch `main`'s history. |
+| GitHub Pro (USD 4/month at the time of writing; check github.com/pricing) | on | Rulesets on private repos: follow this section as written. |
+| Public repo, GitHub-hosted runners (`ubuntu-latest`) | on | Rulesets on Free. Self-hosted runners are refused on public repos (see the top of this page). |
+
+`scripts/doctor.py` shows this case as `info` (not an error) when `RAIL_AUTOMERGE=false`.
 
 `guards` runs on `pull_request_target`: GitHub uses the workflow file from the base branch, so a
 PR cannot change the guard that judges it.

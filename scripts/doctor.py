@@ -3,8 +3,8 @@
 
 Usage: scripts/doctor.py <owner/repo>      (needs `gh` logged in as a repo admin)
 
-Prints one line per item: `ok`, `missing` or `unverified` (could not be read: not the same as
-missing). Exit 1 if anything is missing. The auto-merge safety check is the SAME function the
+Prints one line per item: `ok`, `missing`, `unverified` (could not be read: not the same as
+missing) or `info` (worth knowing, nothing to fix). Exit 1 if anything is missing. The auto-merge safety check is the SAME function the
 queue runs before dispatching (agent_queue.preflight): the doctor and the queue cannot disagree.
 """
 import os
@@ -19,7 +19,7 @@ import runner  # noqa: E402
 WORKFLOWS = ("agent.yml", "queue.yml", "guards.yml")
 LABELS = (agent_queue.AGENT, agent_queue.IN_PROGRESS, agent_queue.BLOCKED, agent_queue.PAUSED, "bug")
 CLAUDE_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
-OK, MISSING, UNVERIFIED = "ok", "missing", "unverified"
+OK, MISSING, UNVERIFIED, INFO = "ok", "missing", "unverified", "info"
 
 
 def names(listing, key):
@@ -81,12 +81,17 @@ def diagnose(repo, get):
     out.append((MISSING if refusal else OK, "runner", refusal or f"jobs run on {runner.choose(runs_on, True)[0]}"))
 
     automerge = (values or {}).get("RAIL_AUTOMERGE", "")
+    bot = ((values or {}).get("RAIL_BOT") or "").strip()
     if automerge.strip().lower() == "false":
         out.append((OK, "auto-merge safety", "RAIL_AUTOMERGE=false: a human merges every PR"))
+        why = agent_queue.preflight(*agent_queue.read_preflight(repo, bot, get))
+        if why:
+            # Not an error with auto-merge off, but the reviewer should know the guards only warn.
+            out.append((INFO, "ruleset", f"{why}: the guards report on each PR but block nothing; "
+                        "whoever merges reads them (private repos on GitHub Free have no rulesets)"))
     else:
         if not info.get("allow_auto_merge"):
             out.append((MISSING, "repo setting 'Allow auto-merge'", "Settings → General → Allow auto-merge"))
-        bot = ((values or {}).get("RAIL_BOT") or "").strip()
         why = agent_queue.preflight(*agent_queue.read_preflight(repo, bot, get))
         out.append((MISSING if why else OK, "auto-merge safety (same check as the queue)",
                     (why + ". Until fixed the queue dispatches nothing. Private repos on some plans "

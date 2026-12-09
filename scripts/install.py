@@ -16,7 +16,8 @@ What it does, each step only if not done yet (running it twice changes nothing):
    `guards / guards` and `guards / red-green` required, no force-push or deletion; repo admins
    may bypass through a PR (to merge what the guards sent to a human). Before that it waits:
    a required check that never ran blocks every PR, including the one adding the workflows.
-It never reads, creates or overwrites a secret. At the end it lists what is left to do by hand.
+It never reads, creates or overwrites a secret (it lists secret NAMES, which is all the API returns,
+to tell you which are missing). At the end it lists what is left to do by hand.
 """
 import argparse
 import json
@@ -28,7 +29,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, os.path.join(ROOT, "actions", "queue"))
+sys.path.insert(0, HERE)
 import agent_queue  # noqa: E402
+import doctor  # noqa: E402
 
 FILES = {
     "templates/workflows/agent.yml": ".github/workflows/agent.yml",
@@ -47,18 +50,32 @@ REQUIRED_CHECKS = ("guards / guards", "guards / red-green")
 RULESET = "desarail"
 ADMIN_ROLE = 5  # repository role id of "admin" in the rulesets API
 
-MANUAL = """
-Left to do by hand (DesaRail never handles secrets):
-  1. Agent identity, default = your own GitHub App: create it with the link in docs/setup.md
+STEP_IDENTITY = """Agent identity, default = your own GitHub App: create it with the link in docs/setup.md
      (Workflows: No access), install it only on {repo}, then set variable RAIL_APP_CLIENT_ID and
      secret RAIL_APP_PRIVATE_KEY, and RAIL_BOT=<app-slug>[bot].
-     Alternative: a bot machine user + PAT as secret AGENT_GH_TOKEN (docs/setup.md).
-  2. Claude credential, one of: secret ANTHROPIC_API_KEY, or secret CLAUDE_CODE_OAUTH_TOKEN
-     (from `claude setup-token`). Check your plan's terms for automated use.
-  3. Commit and push .github/ (step 1 above), let `guards` run once on a PR, then run this script
-     again to create the ruleset.
-  4. Check everything: python3 {doctor} {repo}
-"""
+     Alternative: a bot machine user + PAT as secret AGENT_GH_TOKEN (docs/setup.md)."""
+STEP_CLAUDE = """Claude credential, one of: secret ANTHROPIC_API_KEY, or secret CLAUDE_CODE_OAUTH_TOKEN
+     (from `claude setup-token`). Check your plan's terms for automated use."""
+STEP_PUSH = """Commit and push .github/ (step 1 above), let `guards` run once on a PR, then run this script
+     again to create the ruleset."""
+STEP_DOCTOR = "Check everything: python3 {doctor} {repo}"
+
+
+def manual(repo, doctor_path, rows, on_branch):
+    """What is left to do by hand, given doctor rows: a step is dropped only if the doctor READ it
+    as ok (unverified still lists it). Pure."""
+    done = {item for status, item, _ in rows if status == doctor.OK}
+    steps = []
+    if "agent identity" not in done:
+        steps.append(STEP_IDENTITY)
+    if "Claude credential" not in done:
+        steps.append(STEP_CLAUDE)
+    if not on_branch:
+        steps.append(STEP_PUSH)
+    steps.append(STEP_DOCTOR)
+    lines = ["", "Left to do by hand (DesaRail never handles secrets):"]
+    lines += [f"  {i}. " + st.format(repo=repo, doctor=doctor_path) for i, st in enumerate(steps, 1)]
+    return "\n".join(lines)
 
 
 def pin(text, ref):
@@ -108,11 +125,13 @@ class Gh:
             print("  would run: gh " + " ".join(args))
             return True, ""
         r = self.run(["gh", *args], capture_output=True, text=True, input=stdin)
-        return r.returncode == 0, (r.stderr or r.stdout or "").strip()
+        ok = r.returncode == 0
+        print(f"  {'done' if ok else 'FAILED'}: gh " + " ".join(args))
+        return ok, (r.stderr or r.stdout or "").strip()
 
 
 def install(repo, gh, clone, ref, admins, bot, automerge):
-    """Returns a list of warnings. Idempotent."""
+    """Returns (warnings, guards.yml is on the default branch). Idempotent."""
     warnings = []
     print("1. workflow files")
     for src, dst in FILES.items():
@@ -185,7 +204,7 @@ def install(repo, gh, clone, ref, admins, bot, automerge):
             warnings.append(f"could not create the ruleset ({err}). Some plans have no rulesets on private "
                             "repos: without them the guards warn but stop nothing, and the queue refuses to "
                             "dispatch with auto-merge on (use --no-automerge or a plan/repo that has them)")
-    return warnings
+    return warnings, on_branch
 
 
 def main(argv=None, run=subprocess.run):
@@ -204,10 +223,11 @@ def main(argv=None, run=subprocess.run):
     admins = a.admins or ((gh.read("api", "user") or {}).get("login") or "")
     clone = os.getcwd()
     print(f"DesaRail install into {repo}{' (dry run)' if a.dry_run else ''}")
-    warnings = install(repo, gh, clone, a.ref, admins, a.bot, not a.no_automerge)
+    warnings, on_branch = install(repo, gh, clone, a.ref, admins, a.bot, not a.no_automerge)
     for w in warnings:
         print(f"::warning:: {w}")
-    print(MANUAL.format(repo=repo, doctor=os.path.join(HERE, "doctor.py")))
+    rows = doctor.diagnose(repo, lambda path: gh.read("api", path))
+    print(manual(repo, os.path.join(HERE, "doctor.py"), rows, on_branch))
     return 0
 
 

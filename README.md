@@ -21,9 +21,15 @@ Before you start:
 
 - **No cluster needed.** GitHub-hosted runners are enough; self-hosted runners on Kubernetes (ARC)
   are optional, and only for private repositories (DesaRail refuses them on public repos).
-- **Required checks.** The guards stop a PR only when `main` requires them. Private repositories on
-  the Free plan may not get rulesets or protected branches — verify for your plan. Without them
-  the guards warn but do not stop anything, and the installer says so.
+- **Which plan, which setup.** The guards stop a PR only when a ruleset on `main` requires them,
+  and GitHub Free has no rulesets on private repositories (the API answers 403). Pick one:
+  - **Private repo on Free (the documented default there):** `RAIL_AUTOMERGE=false`
+    (`install.py --no-automerge`). Every agent PR waits for a human; the guards report on each PR
+    but block nothing, so whoever merges reads them.
+  - **GitHub Pro** (USD 4/month at the time of writing; check github.com/pricing): rulesets on
+    private repos, so auto-merge can stay on.
+  - **Public repo** with GitHub-hosted runners (`ubuntu-latest`): rulesets on Free, auto-merge can
+    stay on. Self-hosted runners are not allowed there.
 - **Quota.** With a subscription credential, the queue's runs consume the same usage windows
   (5-hour and weekly) as your own use of that subscription.
 - **Your own identity and credentials.** DesaRail ships no credentials and there is no shared
