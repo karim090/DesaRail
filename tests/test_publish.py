@@ -92,6 +92,23 @@ class Main(unittest.TestCase):
         e.update(kw)
         return e
 
+    def test_the_prompt_promises_what_publish_will_do(self):
+        # The agent writes the PR body from what the prompt tells it. A prompt that says
+        # "enables auto-merge" on a repo with the lock file makes the agent tell the reviewer
+        # the PR merges on its own when it waits for them.
+        cases = [((), {}, "enables auto-merge"),
+                 (("no-automerge",), {"RAIL_REVIEWER": "rev"}, "asks @rev to review it"),
+                 (("no-automerge",), {}, "leaves it for a human to review"),
+                 (None, {}, "leaves it for a human to review"),  # unreadable lock = present
+                 ((), {"RAIL_AUTOMERGE": "false", "RAIL_REVIEWER": "rev"}, "asks @rev to review it")]
+        for locks, extra, note in cases:
+            run, _ = self.fake(locks=locks)
+            env = self.env(**extra)
+            env["GITHUB_OUTPUT"] = os.path.join(env["RUNNER_TEMP"], "out")
+            self.assertEqual(publish.main(env, run, ["merge-note"]), 0)
+            with open(env["GITHUB_OUTPUT"]) as f:
+                self.assertEqual(f.read(), f"note={note}\n", (locks, extra))
+
     def test_push_uses_the_fresh_token_and_resets_older_headers(self):
         run, calls = self.fake()
         self.assertEqual(publish.main(self.env(), run), 0)
@@ -168,10 +185,18 @@ class Wiring(unittest.TestCase):
         text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
         agent = text.index("id: agent\n")
         fresh = text.index("id: publish_token")
-        publish_step = text.index("actions/publish/publish.py")
+        publish_step = text.index("actions/publish/publish.py\n")
         self.assertLess(agent, fresh)
         self.assertLess(fresh, publish_step)
         self.assertIn("GH_TOKEN: ${{ steps.publish_token.outputs.token }}", text[fresh:])
+
+    def test_the_prompt_takes_the_merge_note_from_publish(self):
+        # Not from the variables: only publish.py knows about the lock file.
+        text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
+        note_step = text.index("publish.py merge-note")
+        self.assertLess(note_step, text.index("id: agent\n"))
+        self.assertIn("steps.merge.outputs.note", text)
+        self.assertNotIn("enables auto-merge", text)
 
     def test_no_checkout_leaves_the_workflow_token_for_the_agent(self):
         # checkout v7 stores GITHUB_TOKEN in a file claude-code-action does not clean, and git
