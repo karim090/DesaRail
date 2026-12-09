@@ -37,7 +37,7 @@ Each rule has a unit test that fails if the rule is removed (`tests/test_guards.
 | Skips and focus | An **added** line (`+`) contains a skip or focus marker: `@pytest.mark.skip`/`xfail`, `pytest.skip(`, `unittest.skip`, `it.skip`/`describe.skip`/`test.skip`, `.only`, `xit`/`xdescribe`/`xtest`, `fit`/`fdescribe`, `focus:`, `pending`, `t.Skip(`, `@Disabled`, `@Ignore`. The list lives in `actions/guards/skip_patterns.txt`. | Same, by another route; and `.only` silently skips the rest of the suite. |
 | Protected paths | The PR touches `.github/`, `CLAUDE.md` or `AGENTS.md` (any directory), `.claude/`, `CODEOWNERS` (any directory), or a glob in `RAIL_PROTECTED_PATHS`. A rename counts on both sides. | The agent must not change its own rules, its instructions, or who reviews what. |
 | Size | More than 1,200 changed lines or 15 files (certificates excluded). | Nobody reviews a huge PR properly; split the issue instead. |
-| PR body | The body lacks `## What changes`, `## Out of scope` or `## What I did NOT do`; on `bug`, the RED output with a commit sha and the GREEN output. | An auto-merged PR must say what it left out. |
+| PR body | The body lacks `## What changes`, `## Out of scope` or `## What I did NOT do`. (A `bug`'s evidence is not read from the body: `guards / red-green` measures it and posts it.) | An auto-merged PR must say what it left out. |
 | Branch | Bot PR not on `agent/issue-N`. | See above. |
 
 On red, the check posts one comment with the reasons (not repeated while the reasons don't
@@ -57,8 +57,11 @@ Only for bot PRs whose issue has the `bug` label. Jobs:
      collection error (pytest exit `2`, `4`) is a false red — the test fails because the symbol it
      imports does not exist yet, not because the assertion catches the bug.
    - Checks out the **PR head**, same command → it must **pass**.
-3. **verdict** (reads outputs only): writes the base sha and both outputs to the check summary
-   and passes or fails.
+3. **verdict** (reads outputs only): passes or fails on the red and green job results, and writes
+   the base sha and the end of both outputs to the check summary and to one PR comment, edited in
+   place on every run (only its own comment: the job posts as `github-actions[bot]` with
+   `pull-requests: write`). This comment is the bug's evidence; the agent no longer writes it.
+   If the comment cannot be posted the verdict stands and a warning points to the summary.
 
 Outcomes:
 

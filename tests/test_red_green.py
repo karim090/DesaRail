@@ -203,5 +203,59 @@ class Judge(unittest.TestCase):
         self.assertNotIn("failed ~~~~", text)
 
 
+class Evidence(unittest.TestCase):
+    """The PR shows the real red/green output: the agent no longer writes it in the body, where
+    it could be skipped or invented, so the check that measured it publishes it."""
+
+    ENV = {"RG_REPO": "o/r", "RG_PR": "9", "RG_RESOLVE_RESULT": "success", "RG_APPLICABLE": "true",
+           "RG_FILES": '["tests/test_bug.py"]', "RG_RED_RESULT": "success", "RG_GREEN_RESULT": "success",
+           "RG_RED_EXIT": "1", "RG_GREEN_EXIT": "0", "RG_RED_TAIL": "AssertionError: 3 != 2",
+           "RG_GREEN_TAIL": "Ran 1 test OK", "RG_BASE_SHA": "b" * 40, "RG_HEAD_SHA": "c" * 40,
+           "RAIL_TEST_COMMAND": "pytest {files}"}
+
+    def verdict(self, comments, env=None, fail=False):
+        calls = []
+
+        def run(*args):
+            calls.append(args)
+            if fail:
+                sys.exit("gh api failed: HTTP 403")
+            if "--paginate" in args:
+                return json.dumps([comments])
+            return "{}"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rg.verdict(env or self.ENV, run)
+        return code, [c for c in calls if "-X" in c], out.getvalue()
+
+    def test_first_run_posts_sha_and_both_outputs(self):
+        code, writes, _ = self.verdict([])
+        self.assertEqual(code, 0)
+        (call,) = writes
+        self.assertEqual(call[:4], ("api", "-X", "POST", "repos/o/r/issues/9/comments"))
+        body = call[-1]
+        for needle in (rg.COMMENT_MARKER, "b" * 40, "AssertionError: 3 != 2", "Ran 1 test OK"):
+            self.assertIn(needle, body)
+
+    def test_later_run_edits_its_own_comment_not_a_planted_one(self):
+        planted = {"id": 1, "user": {"login": "someone"}, "body": rg.COMMENT_MARKER + " fake"}
+        ours = {"id": 2, "user": {"login": "github-actions[bot]"}, "body": rg.COMMENT_MARKER + " old"}
+        _, writes, _ = self.verdict([planted, ours])
+        (call,) = writes
+        self.assertEqual(call[:4], ("api", "-X", "PATCH", "repos/o/r/issues/comments/2"))
+
+    def test_nothing_ran_nothing_posted(self):
+        env = {**self.ENV, "RG_APPLICABLE": "false", "RG_REASON": "the issue is not a `bug`",
+               "RG_RED_RESULT": "skipped", "RG_GREEN_RESULT": "skipped"}
+        code, writes, _ = self.verdict([], env)
+        self.assertEqual((code, writes), (0, []))
+
+    def test_comment_failure_does_not_change_the_verdict(self):
+        code, _, out = self.verdict([], fail=True)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::could not publish", out)
+        env = {**self.ENV, "RG_RED_RESULT": "failure"}
+        self.assertEqual(self.verdict([], env, fail=True)[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

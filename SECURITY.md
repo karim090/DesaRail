@@ -49,7 +49,9 @@ control closes and, as importantly, what stays open. Read it before enabling aut
   checks out or executes PR code; it reads the diff through the API. The red → green **run** job
   does execute PR code: it is limited to bot-authored PRs on `bug` issues, runs with
   `contents: read`, references no secrets, uses `persist-credentials: false`, no cache and a
-  timeout, and its verdict is computed by a separate job that only reads its outputs. For any PR
+  timeout, and its verdict is computed by a separate job that only reads its outputs. That job
+  has `pull-requests: write` to post those outputs as one PR comment, inside a code fence: the
+  text is the PR code's, so treat it as untrusted. It never checks out PR code. For any PR
   that is not the bot's, guards skip every checkout.
 - **PR code on your runner.** The red → green run job and the agent itself execute code on
   whatever `RAIL_RUNS_ON` points at. On self-hosted runners or ARC that is code running inside

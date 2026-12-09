@@ -1,5 +1,7 @@
 """The push happens AFTER the agent, with a token minted for it: an App token lives one hour and
 a long run that pushed with its starting token lost all its work."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -99,6 +101,43 @@ class Main(unittest.TestCase):
         run, calls = self.fake(has_branch=False)
         self.assertEqual(publish.main(self.env(), run), 0)
         self.assertFalse([c for c in calls if "push" in c or c[:3] == ["gh", "pr", "create"]])
+
+
+class CommentModeBody(unittest.TestCase):
+    """After `@claude` on an agent PR the body must describe the PR as it now is (it kept the
+    first run's text), but a human's PR keeps the body its author wrote."""
+
+    def edits(self, head, written):
+        calls = []
+
+        def run(args, check=True, env=None):
+            calls.append(args)
+            out = json.dumps({"headRefName": head}) if args[:3] == ["gh", "pr", "view"] else ""
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        cwd, tmp = os.getcwd(), tempfile.mkdtemp()
+        try:
+            os.chdir(tmp)
+            if written is not None:
+                with open(publish.BODY_FILE, "w") as f:
+                    f.write(written)
+            env = {"REPO": "o/r", "PR": "12", "GH_TOKEN": "t", "RUNNER_TEMP": tmp}
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(publish.main(env, run, ["body"]), 0)
+            edits = [c for c in calls if c[:3] == ["gh", "pr", "edit"]]
+            return [open(c[c.index("--body-file") + 1]).read() for c in edits]
+        finally:
+            os.chdir(cwd)
+
+    def test_agent_pr_gets_the_new_body(self):
+        (body,) = self.edits("agent/issue-7", "## What changes\nnow with median")
+        self.assertIn("now with median", body)
+        self.assertTrue(body.startswith("Closes #7"))
+
+    def test_human_pr_is_left_alone(self):
+        self.assertEqual(self.edits("docs/x", "## What changes\nmine"), [])
+
+    def test_no_file_leaves_the_old_body(self):
+        self.assertEqual(self.edits("agent/issue-7", None), [])
 
 
 class Wiring(unittest.TestCase):

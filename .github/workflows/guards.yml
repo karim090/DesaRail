@@ -6,7 +6,8 @@ name: DesaRail - guards (reusable)
 #   guards     guards.py reads the PR through the API. Never runs the PR's code.
 #   red-green  on the bot's `bug` PRs, the PR's tests must fail on the base sha (job `red`) and
 #              pass on the PR head (job `green`). The verdict comes from those JOB RESULTS:
-#              the code under test can write to the job's outputs, not to its result.
+#              the code under test can write to the job's outputs, not to its result. The
+#              output itself is published as a PR comment: it is the bug's evidence.
 #
 # Every job checks out DesaRail itself at `job.workflow_sha` (the commit of THIS file that the
 # caller pinned) and runs the scripts from there, never from a moving tag.
@@ -187,9 +188,15 @@ jobs:
     # Only reads job results: never needs the self-hosted runner.
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
-    # The verdict uses the *_RESULT values; exit codes and tails only go to the summary.
+    # Only to post the evidence comment: this job never runs PR code.
+    permissions:
+      pull-requests: write
+    # The verdict uses the *_RESULT values; exit codes and tails only go to the summary and to
+    # one PR comment (edited in place) with the base sha and the end of the red and green output.
     env:
+      GH_TOKEN: ${{ github.token }}
+      RG_REPO: ${{ github.repository }}
+      RG_PR: ${{ inputs.pr || github.event.pull_request.number }}
       RG_RUNNER_RESULT: ${{ needs.runner.result }}
       RG_RESOLVE_RESULT: ${{ needs.resolve.result }}
       RG_APPLICABLE: ${{ needs.resolve.outputs.applicable }}
