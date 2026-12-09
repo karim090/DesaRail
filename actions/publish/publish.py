@@ -9,6 +9,8 @@ an ephemeral runner). So the agent only commits; this step pushes with a fresh t
 Usage: publish.py        (env: GH_TOKEN, REPO, ISSUE, TYPE, BASE, RAIL_AUTOMERGE, RAIL_REVIEWER)
        publish.py body   (env: GH_TOKEN, REPO, PR) after an `@claude` run on an agent PR: the
                          agent pushed itself, so only the PR body is replaced with its file.
+       publish.py merge-note  (env: GH_TOKEN, REPO, RAIL_AUTOMERGE, RAIL_REVIEWER, GITHUB_OUTPUT)
+                         before the agent: `note` = what the prompt says happens to the PR.
 
 - Branch: only `agent/issue-N`. Missing or with no commits over origin/BASE = nothing to publish
   (the queue sees "no PR" and blocks the issue, which is the signal a human needs).
@@ -110,6 +112,27 @@ def plan(issue, task_type, base, has_branch, ahead, open_pr, automerge, reviewer
     return steps
 
 
+def automerge_setting(env, get):
+    """RAIL_AUTOMERGE as publish applies it: "false" when .github/desarail/no-automerge is on the
+    default branch (or cannot be read). One reader for publishing and for the agent's prompt."""
+    lock = agent_queue.read_locks(env["REPO"], get)["no-automerge"]
+    if lock != "off":
+        print(f"::notice::{agent_queue.LOCK_DIR}/no-automerge: {lock}, so no auto-merge")
+        return "false"
+    return env.get("RAIL_AUTOMERGE")
+
+
+def merge_note(automerge, reviewer):
+    """What the agent's prompt says the workflow does with the PR, from the same plan() that
+    publishes it: a prompt saying "enables auto-merge" on a repo where a human merges makes the
+    agent tell the reviewer something false. Pure."""
+    steps = plan("0", "feature", "main", True, 1, None, automerge, reviewer)
+    if any(action == "automerge" for action, _ in steps):
+        return "enables auto-merge"
+    mention = next((arg for action, arg in steps if action == "mention"), None)
+    return f"asks @{mention} to review it" if mention else "leaves it for a human to review"
+
+
 def run(args, check=True, env=None):
     r = subprocess.run(args, capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
@@ -141,6 +164,11 @@ def git_auth(token):
 def main(env=os.environ, runner=run, argv=()):
     if list(argv) == ["body"]:
         return update_body(env, runner)
+    if list(argv) == ["merge-note"]:
+        note = merge_note(automerge_setting(env, api_get(runner)), env.get("RAIL_REVIEWER"))
+        with open(env["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"note={note}\n")
+        return 0
     issue, repo = env["ISSUE"], env["REPO"]
     task_type, base = env.get("TYPE") or "feature", env.get("BASE") or "main"
     token = env.get("GH_TOKEN") or ""
@@ -157,12 +185,7 @@ def main(env=os.environ, runner=run, argv=()):
     prs = json.loads(runner(["gh", "pr", "list", "-R", repo, "--head", br, "--state", "open",
                              "--json", "number"]).stdout or "[]") if has_branch and ahead else []
     open_pr = prs[0]["number"] if prs else None
-    automerge = env.get("RAIL_AUTOMERGE")
-    if has_branch and ahead:
-        lock = agent_queue.read_locks(repo, api_get(runner))["no-automerge"]
-        if lock != "off":
-            print(f"::notice::{agent_queue.LOCK_DIR}/no-automerge: {lock}, so no auto-merge")
-            automerge = "false"
+    automerge = automerge_setting(env, api_get(runner)) if has_branch and ahead else env.get("RAIL_AUTOMERGE")
     failed = False
     for action, arg in plan(issue, task_type, base, has_branch, ahead, open_pr,
                             automerge, env.get("RAIL_REVIEWER")):
