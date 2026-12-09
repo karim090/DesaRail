@@ -301,10 +301,10 @@ Empty or invalid = default; nothing defaults to "paused".
 | `RAIL_BOT` | (empty) | The agent's login: `<app-slug>[bot]` with an App, the machine user's login with a PAT. Never counts as an admin, even if listed. |
 | `RAIL_REVIEWER` | (empty) | Login mentioned on PRs that wait for a human. |
 | `RAIL_PAUSED` | `false` | `true` = the queue dispatches nothing and touches no labels. |
-| `RAIL_AUTOMERGE` | `true` | `false` = agent PRs wait for a human instead of enabling auto-merge. |
+| `RAIL_AUTOMERGE` | `true` | `false` = agent PRs wait for a human instead of enabling auto-merge. The file `.github/desarail/no-automerge` does the same whatever this says (below). |
 | `RAIL_AGENT_WORKFLOW` | `agent.yml` | File name of your agent wrapper in `.github/workflows/`, if you named it differently. The queue dispatches it and reads its runs. Bare `.yml`/`.yaml` name only. Keep the workflow's `name: Agent`. |
 | `RAIL_QUEUE_WORKFLOW` | `queue.yml` | File name of your queue wrapper, if you named it differently (the queue reads its own previous runs). |
-| `RAIL_NO_RESCUE` | `false` | `true` = stuck PRs wait for a human instead of being rescued. |
+| `RAIL_NO_RESCUE` | `false` | `true` = stuck PRs wait for a human instead of being rescued. So does the file `.github/desarail/no-rescue`. |
 | `RAIL_ORPHAN_GRACE_MIN` | `15` | Minutes before an `in-progress` issue with no run and no PR is declared orphaned. |
 | `RAIL_MAX_RESCUES` | `3` | Automatic rescues per PR. |
 | `RAIL_MODEL`, `RAIL_MODEL_<TYPE>` | (none) | `--model`, per task type (`type:*` label; none = `feature`). |
@@ -324,6 +324,20 @@ Empty or invalid = default; nothing defaults to "paused".
 | `RAIL_VOCABULARY` | (empty = the defaults) | JSON with the words you change: labels, task type names, issue headings, branch and artifact names, run title. See below. |
 
 `<NAME>` is the provider name upper-cased with `-` turned into `_`.
+
+**Locks that do not depend on a variable.** A variable can be deleted or misspelled
+(`RAIL_AUTOMERGE=flase` leaves auto-merge on). For a repo where a human must merge every PR,
+commit an empty file to the default branch:
+
+- `.github/desarail/no-automerge`: publish never enables auto-merge, the queue disables it on
+  agent PRs that already had it and skips the auto-merge preflight, as with
+  `RAIL_AUTOMERGE=false`.
+- `.github/desarail/no-rescue`: stuck PRs are blocked for a human instead of rescued.
+
+They are read from the default branch through the API, never from the agent's workspace. A
+read that fails counts as present. The guards reject agent PRs that touch `.github/`, so the
+agent cannot remove them through a PR. The files only switch things off: deleting one gives the
+decision back to the variable. `scripts/doctor.py` shows both.
 
 **Your own words (`RAIL_VOCABULARY`).** One JSON object with only the keys you change; every
 DesaRail script (queue, guards, red-green, publish, the agent's prompt, doctor, install) reads it

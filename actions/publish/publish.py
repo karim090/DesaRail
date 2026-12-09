@@ -15,7 +15,9 @@ Usage: publish.py        (env: GH_TOKEN, REPO, ISSUE, TYPE, BASE, RAIL_AUTOMERGE
 - `rescue`: the branch already has a PR; push with --force-with-lease, never open a second PR.
 - PR body: the file the agent wrote (BODY_FILE); "Closes #N" is added if missing. No file = a
   stub body, which the guards then reject for its missing headings.
-- RAIL_AUTOMERGE=false: no auto-merge, the reviewer (if any) is mentioned instead.
+- RAIL_AUTOMERGE=false, or the file .github/desarail/no-automerge on the default branch (read
+  through the API, never from the agent's workspace; unreadable = present): no auto-merge, the
+  reviewer (if any) is mentioned instead.
 - Afterwards the partial-work branch of the issue is deleted (best effort).
 """
 import base64
@@ -26,6 +28,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vocabulary"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "queue"))
+import agent_queue  # noqa: E402
 import vocabulary  # noqa: E402
 
 # Branch names come from RAIL_VOCABULARY, the same loader the queue and the guards read them with.
@@ -113,6 +117,19 @@ def run(args, check=True, env=None):
     return r
 
 
+def api_get(runner):
+    """`gh api` GET through `runner`: parsed JSON, or None on any failure."""
+    def get(path):
+        r = runner(["gh", "api", path], check=False)
+        if r.returncode != 0:
+            return None
+        try:
+            return json.loads(r.stdout or "null")
+        except ValueError:
+            return None
+    return get
+
+
 def git_auth(token):
     """`git -c` args that send ONLY this token: the empty value first resets any extraheader
     a previous checkout or action configured (two Authorization headers = undefined)."""
@@ -140,9 +157,15 @@ def main(env=os.environ, runner=run, argv=()):
     prs = json.loads(runner(["gh", "pr", "list", "-R", repo, "--head", br, "--state", "open",
                              "--json", "number"]).stdout or "[]") if has_branch and ahead else []
     open_pr = prs[0]["number"] if prs else None
+    automerge = env.get("RAIL_AUTOMERGE")
+    if has_branch and ahead:
+        lock = agent_queue.read_locks(repo, api_get(runner))["no-automerge"]
+        if lock != "off":
+            print(f"::notice::{agent_queue.LOCK_DIR}/no-automerge: {lock}, so no auto-merge")
+            automerge = "false"
     failed = False
     for action, arg in plan(issue, task_type, base, has_branch, ahead, open_pr,
-                            env.get("RAIL_AUTOMERGE"), env.get("RAIL_REVIEWER")):
+                            automerge, env.get("RAIL_REVIEWER")):
         if action == "notice":
             print(f"::notice::{arg}")
         elif action == "error":

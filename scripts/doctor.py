@@ -125,6 +125,25 @@ def wrapper_rows(repo, branch, get, values):
     return out
 
 
+LOCK_MEANING = {"no-automerge": ("a human merges every agent PR", "RAIL_AUTOMERGE decides"),
+                "no-rescue": ("stuck PRs wait for a human", "RAIL_NO_RESCUE decides")}
+
+
+def lock_rows(locks):
+    """One row per lock file: on, off, or unreadable (which the queue and publish treat as on). Pure."""
+    out = []
+    for name, state in locks.items():
+        on, off = LOCK_MEANING[name]
+        item = f"lock {agent_queue.LOCK_DIR}/{name}"
+        if state == "unreadable":
+            out.append((UNVERIFIED, item, f"could not list {agent_queue.LOCK_DIR}: the queue and publish "
+                        f"treat it as present ({on})"))
+        else:
+            out.append((OK, item, f"present: {on}, whatever the variables say" if state == "on"
+                        else f"absent: {off}"))
+    return out
+
+
 def diagnose(repo, get):
     """[(status, item, hint)]. `get(path)` returns parsed JSON or None. Pure given `get`."""
     out = []
@@ -176,10 +195,14 @@ def diagnose(repo, get):
     refusal = runner.choose(runs_on, info.get("private"))[1]
     out.append((MISSING if refusal else OK, "runner", refusal or f"jobs run on {runner.choose(runs_on, True)[0]}"))
 
+    locks = agent_queue.read_locks(repo, get, ref=branch)
+    out += lock_rows(locks)
     automerge = (values or {}).get("RAIL_AUTOMERGE", "")
     bot = ((values or {}).get("RAIL_BOT") or "").strip()
-    if automerge.strip().lower() == "false":
-        out.append((OK, "auto-merge safety", "RAIL_AUTOMERGE=false: a human merges every PR"))
+    by_file = agent_queue.locked(locks, "no-automerge")
+    if automerge.strip().lower() == "false" or by_file:
+        out.append((OK, "auto-merge safety", (f"{agent_queue.LOCK_DIR}/no-automerge" if by_file
+                                              else "RAIL_AUTOMERGE=false") + ": a human merges every PR"))
         why = agent_queue.preflight(*agent_queue.read_preflight(repo, bot, get))
         if why and why.startswith(agent_queue.NOT_REQUIRED):
             # Not an error with auto-merge off, but the reviewer should know the guards only warn.

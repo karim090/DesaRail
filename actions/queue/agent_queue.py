@@ -50,6 +50,8 @@ Configuration (Actions variables, through RAIL_VARS; missing or invalid = defaul
 - RAIL_PAUSED=true: kill switch. No dispatch, no label changes; notifies on pause and resume.
 - RAIL_AUTOMERGE=false: agent PRs wait for a human (a green PR without auto-merge is expected).
 - RAIL_NO_RESCUE=true: stuck PRs wait for a human instead of being rescued.
+- Files .github/desarail/no-automerge and .github/desarail/no-rescue on the default branch do
+  the same whatever the variables say (read through the API; unreadable = on).
 - RAIL_ORPHAN_GRACE_MIN: minutes before an `in-progress` without a run counts as orphaned (15).
 - RAIL_MAX_RESCUES: automatic rescues per PR (3).
 - RAIL_MODEL[_<TYPE>], RAIL_MAX_TURNS[_<TYPE>]: model and turn limit per task type (label
@@ -678,6 +680,38 @@ def automerge(env):
     return (env.get("RAIL_AUTOMERGE") or "").strip().lower() != "false"
 
 
+# Locks that do not depend on a variable: a file in the repo, read from the default branch
+# through the API (the agent's workspace could lack it; a PR touching .github/ is rejected by the
+# guards). A misspelled or deleted RAIL_AUTOMERGE / RAIL_NO_RESCUE no longer turns them back on.
+LOCK_DIR = ".github/desarail"
+LOCKS = ("no-automerge", "no-rescue")
+
+
+def read_locks(repo, get, ref=None):
+    """{lock: "on" | "off" | "unreadable"} for LOCKS. `get(path)` returns parsed JSON or None.
+
+    Only a listing that shows the file missing says "off": a failed read is "unreadable", which
+    counts as on (fail closed). Listing the parent instead of fetching the file is what tells a
+    404 from an API failure with a `get` that returns None for both.
+    """
+    q = f"?ref={ref}" if ref else ""
+    parent = get(f"repos/{repo}/contents/.github{q}")
+    if not isinstance(parent, list):
+        return {name: "unreadable" for name in LOCKS}
+    if not any(e.get("name") == "desarail" and e.get("type") == "dir" for e in parent):
+        return {name: "off" for name in LOCKS}
+    files = get(f"repos/{repo}/contents/{LOCK_DIR}{q}")
+    if not isinstance(files, list):
+        return {name: "unreadable" for name in LOCKS}
+    names = {e.get("name") for e in files}
+    return {name: "on" if name in names else "off" for name in LOCKS}
+
+
+def locked(locks, name):
+    """Is the lock on? Anything but a confirmed "off" is on. Pure."""
+    return locks.get(name) != "off"
+
+
 _PAUSE_IN_SUMMARY = re.compile(r"SUMMARY\b.*?\bpaused=(true|false)")
 
 
@@ -1258,14 +1292,20 @@ def main():
         if not dry and previous_pause(repo, queue_wf) is False:
             notify(f"{name} paused", f"{repo}: RAIL_PAUSED=true. The queue does not dispatch until resumed.", repo)
         return
+    locks = read_locks(repo, gh_get)
+    for name, state in locks.items():
+        if state != "off":
+            print(f"::notice::{LOCK_DIR}/{name}: {state} (counts as on)")
+    with_automerge = automerge(envr) and not locked(locks, "no-automerge")
+    rescue_off = no_rescue(envr) or locked(locks, "no-rescue")
     # Preflight (fail closed): with auto-merge on, refuse to touch anything unless the default
     # branch requires the guards check and the bot cannot bypass the rules. Reported like a
     # pause, so it notifies once on refusal and once when fixed.
-    if automerge(envr):
+    if with_automerge:
         refusal = preflight(*read_preflight(repo, (envr.get("RAIL_BOT") or "").strip()))
         if refusal:
             print(f"::error::preflight refused: {refusal}. Set it up as in docs/setup.md, or set "
-                  "RAIL_AUTOMERGE=false so a human merges.")
+                  f"RAIL_AUTOMERGE=false (or add {LOCK_DIR}/no-automerge) so a human merges.")
             print(f"SUMMARY paused=true decision=preflight refused dry_run={dry}")
             if not dry and previous_pause(repo, queue_wf) is False:
                 notify(f"{name}: queue refused to run", f"{repo}: {refusal}.", repo)
@@ -1491,8 +1531,13 @@ def main():
     # Rescues also take slots: several rebasing at once on the same main clash again with each
     # other as soon as the first one merges.
     free_for_rescue = slots - len(runs)
-    with_automerge = automerge(envr)
-    rescue_off = no_rescue(envr)
+    if locked(locks, "no-automerge"):
+        # The lock also undoes an auto-merge enabled before it was added (or by hand).
+        for p in prs:
+            if p.get("auto_merge"):
+                print(f"PR #{p['number']}: auto-merge on with {LOCK_DIR}/no-automerge => disabled")
+                if not dry:
+                    gh("pr", "merge", str(p["number"]), "-R", repo, "--disable-auto", check=False)
     for p in prs_to_judge(prs, open_issues):
         n = issue_of_pr(p)
         if in_doubt(n, live, unattributed):
