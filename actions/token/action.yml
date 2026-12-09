@@ -1,0 +1,48 @@
+name: DesaRail agent token
+description: >-
+  Token for the agent's identity. Default: an installation token of YOUR GitHub App
+  (client id + private key). If the AGENT_GH_TOKEN secret (bot machine user PAT) is set, it is used
+  instead. Call it once per use: an App token lives one hour (see actions/publish).
+
+inputs:
+  client_id:
+    description: Client ID of the GitHub App (variable RAIL_APP_CLIENT_ID)
+    default: ""
+  private_key:
+    description: Private key of the GitHub App (secret RAIL_APP_PRIVATE_KEY)
+    default: ""
+  pat:
+    description: Alternative identity, a bot machine user PAT (secret AGENT_GH_TOKEN). Wins if set.
+    default: ""
+
+outputs:
+  token:
+    description: The token (masked)
+    value: ${{ inputs.pat || steps.app.outputs.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the agent identity is configured
+      shell: bash
+      env:
+        HAS_PAT: ${{ inputs.pat != '' }}
+        HAS_APP: ${{ inputs.client_id != '' && inputs.private_key != '' }}
+      run: |
+        if [ "$HAS_PAT" != "true" ] && [ "$HAS_APP" != "true" ]; then
+          echo "::error::no agent identity: set variable RAIL_APP_CLIENT_ID + secret RAIL_APP_PRIVATE_KEY (GitHub App), or secret AGENT_GH_TOKEN (bot PAT). See docs/setup.md"
+          exit 1
+        fi
+    - id: app
+      if: inputs.pat == ''
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.client_id }}
+        private-key: ${{ inputs.private_key }}
+        # Only what the agent needs, even if the App was given more. Never `workflows`: without
+        # it GitHub rejects any push that touches .github/workflows/.
+        permission-contents: write
+        permission-issues: write
+        permission-pull-requests: write
+        permission-checks: read
+        permission-actions: read

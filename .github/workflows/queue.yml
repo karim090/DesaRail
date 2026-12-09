@@ -1,0 +1,87 @@
+name: DesaRail - queue (reusable)
+
+# Each consuming repo has a ~10-line caller (templates/workflows/queue.yml) that only declares
+# the events and permissions and calls this workflow. The logic lives in actions/queue.
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        default: false
+    secrets:
+      # Optional URL that receives a JSON POST when the queue blocks an issue or pauses.
+      RAIL_NOTIFY_WEBHOOK:
+        required: false
+      # Read-only (Actions) token over the owner's repos: the queue sums the month's spend of
+      # every repo against RAIL_MONTHLY_CAP_USD_<SUFFIX>. Without it no metered provider is used.
+      RAIL_SPEND_TOKEN:
+        required: false
+
+jobs:
+  # First, on a GitHub-hosted runner: refuse a self-hosted RAIL_RUNS_ON on a public repository
+  # (anyone's PR could run code on your machines). Every other job runs on the label it outputs.
+  runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAIL_RUNS_ON: ${{ vars.RAIL_RUNS_ON }}
+        run: python3 -I .desarail/actions/runner/runner.py "${{ github.repository }}"
+
+  queue:
+    needs: runner
+    runs-on: ${{ needs.runner.outputs.label }}
+    timeout-minutes: 5
+    # The queue is idempotent: if a pending pass is replaced by another, the new one reads the
+    # state again and decides the same. Never two at once. It goes on the job: that is what the
+    # docs guarantee for a called (workflow_call) workflow.
+    concurrency:
+      group: desarail-queue-${{ github.repository }}
+      cancel-in-progress: false
+    # Permissions are set by the caller (a reusable workflow cannot raise them).
+    steps:
+      # Only the NAMES of the provider secrets that exist: the queue decides with that and never
+      # sees a key. Without `secrets: inherit` in the caller the list is empty and the queue uses
+      # no provider at all (the safe direction).
+      - id: secrets
+        env:
+          SECRETS: ${{ toJSON(secrets) }}
+        run: |
+          python3 -I -c '
+          import json, os
+          s = json.loads(os.environ["SECRETS"])
+          n = sorted(k for k, v in s.items() if v and (k.startswith("RAIL_KEY_") or k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")))
+          print("names=" + ",".join(n))
+          ' >> "$GITHUB_OUTPUT"
+
+      # DesaRail's own code comes from the SAME commit as this reusable, never from a moving tag:
+      # a consumer pinning this file by sha gets exactly the queue it reviewed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+
+      - uses: ./.desarail/actions/queue
+        with:
+          dry_run: ${{ inputs.dry_run }}
+          github_token: ${{ github.token }}
+          notify_webhook: ${{ secrets.RAIL_NOTIFY_WEBHOOK }}
+          spend_token: ${{ secrets.RAIL_SPEND_TOKEN }}
+          # Every RAIL_* setting (RAIL_ADMINS, RAIL_BOT, RAIL_PAUSED, RAIL_AUTOMERGE, RAIL_PARALLEL,
+          # RAIL_MODEL[_<TYPE>], RAIL_PROVIDERS...): resolved in agent_queue.py.
+          vars_json: ${{ toJSON(vars) }}
+          secret_names: ${{ steps.secrets.outputs.names }}

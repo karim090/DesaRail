@@ -1,0 +1,247 @@
+name: DesaRail - agent (reusable)
+
+# The agent job. Each consuming repo has a thin wrapper (templates/workflows/agent.yml) that
+# only declares events and permissions and calls this workflow with `secrets: inherit`.
+# In a reusable workflow `vars` and inherited `secrets` are the CALLER's, so every repo tunes
+# its own RAIL_* variables (docs/setup.md has the table).
+#
+# Two ways in:
+# - workflow_dispatch from the queue (agent_queue.py), with `issue`, `type`, `model`, `max_turns`.
+#   The queue already checked who labelled the issue.
+# - an `@claude` comment, only from a login in RAIL_ADMINS and never from RAIL_BOT
+#   (the agent must not be able to wake itself up).
+on:
+  workflow_call:
+    inputs:
+      issue:
+        type: string
+        default: ""
+      type:
+        type: string
+        default: ""
+      model:
+        type: string
+        default: ""
+      max_turns:
+        type: string
+        default: ""
+    secrets:
+      # Agent identity. Default: your own GitHub App (variable RAIL_APP_CLIENT_ID + this key).
+      RAIL_APP_PRIVATE_KEY:
+        required: false
+      # Alternative: PAT of a bot machine user (contents, pull_requests, issues: write; NO
+      # workflows). If set, it wins over the App.
+      AGENT_GH_TOKEN:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+
+jobs:
+  # First, on a GitHub-hosted runner: refuse a self-hosted RAIL_RUNS_ON on a public repository
+  # (anyone's PR could run code on your machines). Every other job runs on the label it outputs.
+  runner:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'issue_comment'
+        && vars.RAIL_ADMINS != ''
+        && contains(format(',{0},', vars.RAIL_ADMINS), format(',{0},', github.event.comment.user.login))
+        && github.event.comment.user.login != vars.RAIL_BOT
+        && contains(github.event.comment.body, '@claude'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAIL_RUNS_ON: ${{ vars.RAIL_RUNS_ON }}
+        run: python3 -I .desarail/actions/runner/runner.py "${{ github.repository }}"
+
+  agent:
+    needs: runner
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'issue_comment'
+        && vars.RAIL_ADMINS != ''
+        && contains(format(',{0},', vars.RAIL_ADMINS), format(',{0},', github.event.comment.user.login))
+        && github.event.comment.user.login != vars.RAIL_BOT
+        && contains(github.event.comment.body, '@claude'))
+    runs-on: ${{ needs.runner.outputs.label }}
+    timeout-minutes: ${{ fromJSON(vars.RAIL_TIMEOUT_MIN || '45') }}
+    # One run per issue; an `@claude` run gets one group per repo. Concurrency goes on the job:
+    # that is what GitHub guarantees for a called workflow. Note: one running + ONE pending per
+    # group; a third event cancels the pending one (docs/pitfalls.md).
+    concurrency:
+      group: agent-${{ github.repository }}${{ github.event_name == 'workflow_dispatch' && inputs.issue && format('-{0}', inputs.issue) || '' }}
+      cancel-in-progress: false
+    # Permissions are set by the wrapper (a reusable workflow cannot raise them).
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # DesaRail's own composites come from the SAME commit as this reusable, never from a
+      # moving tag: this workflow receives the caller's secrets, so whoever could move a tag
+      # would control what runs with them. `job.workflow_sha` is the commit of this file.
+      # Checked out after the repo (a later checkout of the workspace would wipe it) and kept
+      # out of the agent's commits via .git/info/exclude.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - name: Keep DesaRail out of the agent's commits
+        shell: bash
+        run: printf '.desarail/\n.desarail-pr.md\n' >> .git/info/exclude
+
+      # Token for the agent's own calls (reading the issue, commenting). It may expire during a
+      # long run; the push and the PR use a second token minted after the agent (publish_token).
+      - id: agent_token
+        uses: ./.desarail/actions/token
+        with:
+          client_id: ${{ vars.RAIL_APP_CLIENT_ID }}
+          private_key: ${{ secrets.RAIL_APP_PRIVATE_KEY }}
+          pat: ${{ secrets.AGENT_GH_TOKEN }}
+
+      # Optional per-repo preparation (dependencies, browsers). If it fails the agent still
+      # runs and is expected to say so in its PR.
+      - if: hashFiles('.github/desarail/prepare.sh') != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - name: Prepare (.github/desarail/prepare.sh)
+        if: hashFiles('.github/desarail/prepare.sh') != ''
+        continue-on-error: true
+        shell: bash
+        run: bash .github/desarail/prepare.sh
+
+      # Picks provider, model and credential (label `provider:<name>` set by the queue; an
+      # `@claude` run takes the first available one of RAIL_PROVIDERS). Credentials come back
+      # masked through GITHUB_ENV as RAIL_OAUTH_TOKEN / RAIL_API_KEY (+ ANTHROPIC_BASE_URL).
+      - id: provider
+        uses: ./.desarail/actions/provider
+        with:
+          github_token: ${{ github.token }}
+          issue: ${{ inputs.issue || github.event.issue.number }}
+          from_queue: ${{ github.event_name == 'workflow_dispatch' }}
+          model: ${{ inputs.model }}
+          secrets_json: ${{ toJSON(secrets) }}
+          vars_json: ${{ toJSON(vars) }}
+
+      - id: agent
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
+        env:
+          # Headless, nobody wakes the agent up: if it backgrounds its tests and ends the turn
+          # waiting for a notification, the run ends "success" with no branch and no PR.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+        with:
+          claude_code_oauth_token: ${{ env.RAIL_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ env.RAIL_API_KEY }}
+          # The queue dispatches with GITHUB_TOKEN, so the actor is github-actions[bot], which
+          # the action rejects by default. Who really asked is checked by the queue.
+          allowed_bots: github-actions
+          # The agent identity (App or bot), never a human admin; without the Workflows
+          # permission it cannot push .github/workflows/.
+          github_token: ${{ steps.agent_token.outputs.token }}
+          # With `prompt` the action runs in automation mode; empty keeps the @claude mode.
+          prompt: |-
+            ${{ github.event_name == 'workflow_dispatch' && format('Resolve issue #{0} of {1} (read it with: gh issue view {0}). Follow CLAUDE.md if the repo has one. Commit your work on a local branch named agent/issue-{0}. If origin/agent-partial/issue-{0} exists, it holds the work of a previous run that was cut short: start agent/issue-{0} from that branch, read git log and git diff against origin/main, and continue from there. Validate what you change. Do NOT push and do NOT open the PR: when you are done, write the PR body to the file .desarail-pr.md at the repository root (do not commit it); after you finish, the workflow pushes agent/issue-{0}, opens the PR against main with "Closes #{0}" and {3}. Never touch secrets or secret files. Do not modify .github/, CLAUDE.md, AGENTS.md, .claude/ or CODEOWNERS: the guards reject it. Do not delete, skip or weaken existing tests. Run every command in the foreground and wait for it: if you end your turn waiting for a notification, the run is cut without a PR. If you cannot finish, comment on the issue what is missing and why. The PR body (.desarail-pr.md) has three headings: "## What changes" (in plain language), "## Out of scope" and "## What I did NOT do" (and why). If the issue has the label bug, also include the RED output of the new test with the commit sha it ran against, and the GREEN output after the fix. {4}{2}', inputs.issue, github.repository, vars.RAIL_PROMPT_EXTRA, vars.RAIL_AUTOMERGE == 'false' && (vars.RAIL_REVIEWER && format('asks @{0} to review it', vars.RAIL_REVIEWER) || 'leaves it for a human to review') || 'enables auto-merge', format('Task type: {0}. ', fromJSON('{"doc":"doc: documentation only, do not touch code.","fix":"fix: a test that reproduces the bug plus the minimal fix.","feature":"feature.","infra":"infra: CI, build and deployment files only, do not touch the application.","analysis":"analysis: investigate, measure and propose in an issue comment; do NOT open a PR unless it only adds documentation.","rescue":"rescue: the PR for this issue already exists and is stuck (conflict with main or failing checks). Do NOT open a new PR and do not change auto-merge. Check out agent/issue-N (git fetch origin; git checkout agent/issue-N), rebase on origin/main, resolve conflicts keeping what is already on main, run the tests, find out why the failing checks failed, and commit. Do NOT push: the workflow pushes agent/issue-N with --force-with-lease after you finish. If you cannot, comment on the PR why."}')[inputs.type || 'feature'])) || '' }}
+          claude_args: |
+            ${{ steps.provider.outputs.model && format('--model {0}', steps.provider.outputs.model) || '' }}
+            ${{ (inputs.max_turns || vars.RAIL_MAX_TURNS) && format('--max-turns {0}', inputs.max_turns || vars.RAIL_MAX_TURNS) || '' }}
+            --allowedTools "Read,Glob,Grep,Edit,Write,Bash"
+            --disallowedTools "Monitor"
+
+      # A NEW token, minted after the agent: an App installation token lives one hour and a run
+      # that pushed at minute 70 with its starting token lost the finished work. Also used to
+      # save partial work, so it runs on cancellation and failure too.
+      - id: publish_token
+        if: always() && inputs.issue != '' && steps.agent.conclusion != 'skipped'
+        uses: ./.desarail/actions/token
+        with:
+          client_id: ${{ vars.RAIL_APP_CLIENT_ID }}
+          private_key: ${{ secrets.RAIL_APP_PRIVATE_KEY }}
+          pat: ${{ secrets.AGENT_GH_TOKEN }}
+
+      # Push agent/issue-N, open its PR, enable auto-merge (or mention RAIL_REVIEWER).
+      - name: Publish
+        if: success() && inputs.issue != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.publish_token.outputs.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ inputs.issue }}
+          TYPE: ${{ inputs.type }}
+          BASE: ${{ github.event.repository.default_branch || 'main' }}
+          RAIL_AUTOMERGE: ${{ vars.RAIL_AUTOMERGE }}
+          RAIL_REVIEWER: ${{ vars.RAIL_REVIEWER }}
+        run: python3 -I .desarail/actions/publish/publish.py
+
+      # Runners are ephemeral: on a timeout, cancellation, agent error or failed publish the work
+      # was lost and the issue restarted from zero. Commits and uncommitted changes go to
+      # agent-partial/issue-N; the queue relaunches once and the prompt says to continue from it.
+      # Never touches the PR branch; a rescue does not use it.
+      - name: Save partial work
+        if: (cancelled() || failure()) && inputs.issue != '' && inputs.type != 'rescue' && steps.agent.conclusion != 'skipped' && steps.publish_token.outputs.token != ''
+        shell: bash
+        env:
+          BRANCH: agent-partial/issue-${{ inputs.issue }}
+          TOKEN: ${{ steps.publish_token.outputs.token }}
+          URL: https://github.com/${{ github.repository }}.git
+        run: |
+          git add -A
+          git -c user.name=desarail -c user.email=desarail@users.noreply.github.com \
+            commit -qm "partial: run ${{ github.run_id }} cut without a PR" || true
+          if [ "$(git rev-parse HEAD)" = "${{ github.sha }}" ]; then
+            echo "nothing to save"
+            exit 0
+          fi
+          basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.https://github.com/.extraheader= \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" \
+              push -f "$URL" "HEAD:refs/heads/$BRANCH" && echo "::notice::partial work saved to $BRANCH"
+
+      # Not fatal: with the account's artifact storage quota full every upload fails and would
+      # turn a finished run red. Without the transcript the queue reads the quota cut from the log.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && steps.agent.outputs.execution_file != ''
+        continue-on-error: true
+        with:
+          name: transcript-issue-${{ inputs.issue || github.event.issue.number }}-run-${{ github.run_id }}
+          path: ${{ steps.agent.outputs.execution_file }}
+          retention-days: 14
+          if-no-files-found: warn
+
+      # Spend of metered providers travels in the artifact NAME
+      # (desarail-cost-<provider>-<usd>-run-<id>), so the queue sums it per month without
+      # downloading anything. `na` = cost unreadable: the queue stops using that provider.
+      - id: cost
+        if: always() && steps.provider.outputs.provider != '' && steps.provider.outputs.provider != 'oauth'
+        shell: bash
+        env:
+          FILE: ${{ steps.agent.outputs.execution_file }}
+        run: |
+          usd=na
+          if [ -n "$FILE" ] && [ -f "$FILE" ]; then
+            raw=$(grep -oE '"total_cost_usd"[[:space:]]*:[[:space:]]*[0-9.eE+-]+' "$FILE" | tail -1 | grep -oE '[0-9.eE+-]+$' || true)
+            [ -n "$raw" ] && usd=$(printf '%.4f' "$raw" 2>/dev/null || echo na)
+          fi
+          echo "usd=$usd" >> "$GITHUB_OUTPUT"
+          echo "$usd" > cost.txt
+      # This one stays fatal: if it does not upload, the monthly USD cap cannot see the spend.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && steps.cost.outputs.usd != ''
+        with:
+          name: desarail-cost-${{ steps.provider.outputs.provider }}-${{ steps.cost.outputs.usd }}-run-${{ github.run_id }}
+          path: cost.txt
+          retention-days: 35

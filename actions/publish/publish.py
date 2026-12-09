@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Publish the agent's work: push `agent/issue-N`, open its PR, enable auto-merge.
+
+Runs as a workflow step AFTER the agent, with a token minted right before it. A GitHub App
+installation token lives one hour and the agent run can last longer: a run that pushed at
+minute 70 with the token it started with finished the work and lost it ("Bad credentials" on
+an ephemeral runner). So the agent only commits; this step pushes with a fresh token.
+
+Usage: publish.py   (env: GH_TOKEN, REPO, ISSUE, TYPE, BASE, RAIL_AUTOMERGE, RAIL_REVIEWER)
+
+- Branch: only `agent/issue-N`. Missing or with no commits over origin/BASE = nothing to publish
+  (the queue sees "no PR" and blocks the issue, which is the signal a human needs).
+- `rescue`: the branch already has a PR; push with --force-with-lease, never open a second PR.
+- PR body: the file the agent wrote (BODY_FILE); "Closes #N" is added if missing. No file = a
+  stub body, which the guards then reject for its missing headings.
+- RAIL_AUTOMERGE=false: no auto-merge, the reviewer (if any) is mentioned instead.
+- Afterwards the partial-work branch of the issue is deleted (best effort).
+"""
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+
+BODY_FILE = ".desarail-pr.md"
+STUB = "The agent did not write a PR body ({}).".format(BODY_FILE)
+
+
+def branch_of(issue):
+    return f"agent/issue-{issue}"
+
+
+def partial_of(issue):
+    return f"agent-partial/issue-{issue}"
+
+
+def body_for(issue, written):
+    """PR body: what the agent wrote, plus `Closes #N` if it is not there. Pure."""
+    body = (written or "").strip() or STUB
+    if not re.search(rf"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s+#{issue}\b", body):
+        body = f"Closes #{issue}\n\n{body}"
+    return body
+
+
+def plan(issue, task_type, base, has_branch, ahead, open_pr, automerge, reviewer):
+    """What to do, as a list of (action, arg). Pure.
+
+    has_branch: local agent/issue-N exists; ahead: its commits over origin/BASE;
+    open_pr: number of the open PR for the branch, or None.
+    """
+    if not has_branch:
+        return [("notice", f"no local {branch_of(issue)}: nothing to publish")]
+    if ahead == 0:
+        return [("notice", f"{branch_of(issue)} has no commits over origin/{base}: nothing to publish")]
+    steps = [("push_lease" if task_type == "rescue" else "push", branch_of(issue))]
+    if task_type == "rescue":
+        if open_pr is None:
+            steps.append(("error", "rescue run but the branch has no open PR: not opening a new one"))
+        return steps
+    if open_pr is None:
+        steps.append(("create_pr", branch_of(issue)))
+    if (automerge or "").strip().lower() == "false":
+        if (reviewer or "").strip():
+            steps.append(("mention", reviewer.strip().lstrip("@")))
+    else:
+        steps.append(("automerge", branch_of(issue)))
+    steps.append(("delete_partial", partial_of(issue)))
+    return steps
+
+
+def run(args, check=True, env=None):
+    r = subprocess.run(args, capture_output=True, text=True, env=env)
+    if check and r.returncode != 0:
+        sys.exit(f"{' '.join(args[:3])}... failed: {r.stderr.strip()}")
+    return r
+
+
+def git_auth(token):
+    """`git -c` args that send ONLY this token: the empty value first resets any extraheader
+    a previous checkout or action configured (two Authorization headers = undefined)."""
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return ["-c", "http.https://github.com/.extraheader=",
+            "-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"]
+
+
+def main(env=os.environ, runner=run):
+    issue, repo = env["ISSUE"], env["REPO"]
+    task_type, base = env.get("TYPE") or "feature", env.get("BASE") or "main"
+    token = env.get("GH_TOKEN") or ""
+    if not token:
+        sys.exit("GH_TOKEN is empty: the publish token was not minted")
+    br = branch_of(issue)
+    url = f"https://github.com/{repo}.git"
+    auth = git_auth(token)
+    has_branch = runner(["git", "rev-parse", "--verify", "-q", f"refs/heads/{br}"], check=False).returncode == 0
+    ahead = 0
+    if has_branch:
+        runner(["git", *auth, "fetch", "-q", url, f"+refs/heads/{base}:refs/remotes/origin/{base}"])
+        ahead = int(runner(["git", "rev-list", "--count", f"origin/{base}..{br}"]).stdout.strip() or 0)
+    prs = json.loads(runner(["gh", "pr", "list", "-R", repo, "--head", br, "--state", "open",
+                             "--json", "number"]).stdout or "[]") if has_branch and ahead else []
+    open_pr = prs[0]["number"] if prs else None
+    failed = False
+    for action, arg in plan(issue, task_type, base, has_branch, ahead, open_pr,
+                            env.get("RAIL_AUTOMERGE"), env.get("RAIL_REVIEWER")):
+        if action == "notice":
+            print(f"::notice::{arg}")
+        elif action == "error":
+            print(f"::error::{arg}")
+            failed = True
+        elif action == "push":
+            runner(["git", *auth, "push", url, f"refs/heads/{arg}:refs/heads/{arg}"])
+        elif action == "push_lease":
+            # Lease against what the agent fetched: if someone pushed meanwhile, refuse.
+            runner(["git", *auth, "push", f"--force-with-lease=refs/heads/{arg}:refs/remotes/origin/{arg}",
+                    url, f"refs/heads/{arg}:refs/heads/{arg}"])
+        elif action == "create_pr":
+            written = open(BODY_FILE).read() if os.path.exists(BODY_FILE) else ""
+            title = json.loads(runner(["gh", "issue", "view", issue, "-R", repo, "--json", "title"]).stdout)["title"]
+            with open(os.path.join(env.get("RUNNER_TEMP", "."), "desarail-pr-body.md"), "w") as f:
+                f.write(body_for(issue, written))
+                path = f.name
+            runner(["gh", "pr", "create", "-R", repo, "--base", base, "--head", arg,
+                    "--title", f"{title} (#{issue})", "--body-file", path])
+        elif action == "automerge":
+            r = runner(["gh", "pr", "merge", arg, "-R", repo, "--auto", "--squash"], check=False)
+            if r.returncode != 0:
+                # The queue sees "green without auto-merge" and blocks the issue: visible, not silent.
+                print(f"::warning::could not enable auto-merge: {r.stderr.strip()}")
+        elif action == "mention":
+            runner(["gh", "pr", "comment", br, "-R", repo, "--body", f"@{arg} ready for review."])
+        elif action == "delete_partial":
+            runner(["git", *auth, "push", url, "--delete", f"refs/heads/{arg}"], check=False)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,35 @@
+# Copy to .github/workflows/queue.yml in the consuming repo. Events and permissions only: the
+# logic lives in karim090/DesaRail. The queue dispatches `agent.yml`, so keep that file name.
+name: Queue
+
+on:
+  issues:
+    types: [labeled, unlabeled, closed, reopened]
+  pull_request:
+    types: [closed]
+  workflow_run:
+    workflows: [Agent]
+    types: [completed]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  issues: write
+  pull-requests: write
+  checks: read
+  contents: read
+
+jobs:
+  queue:
+    # Replace v0 with the full commit sha of the DesaRail release you reviewed: this workflow
+    # receives your secrets, and a tag can be moved.
+    uses: karim090/DesaRail/.github/workflows/queue.yml@v0
+    with:
+      dry_run: ${{ inputs.dry_run == true }}
+    secrets: inherit

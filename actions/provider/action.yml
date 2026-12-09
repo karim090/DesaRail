@@ -1,0 +1,49 @@
+name: DesaRail provider
+description: Chooses provider, model and credential of one agent run (used by the agent reusable workflow).
+
+# Path-agnostic: the reusable workflow checks this repo out at its own commit and calls
+# `./<checkout path>/actions/provider`, so a consumer pinning the reusable by sha gets this
+# exact code. Credentials arrive through env (a composite action cannot see `secrets`) and
+# leave through GITHUB_ENV, masked.
+inputs:
+  github_token:
+    description: Token of the calling repo (reads the issue label and comments)
+    required: true
+  issue:
+    description: Issue number ("" if none)
+    default: ""
+  from_queue:
+    description: '"true" if the queue dispatched it (the provider:* label decides); "false" = @claude comment'
+    default: "false"
+  model:
+    description: Model resolved by the queue (RAIL_MODEL[_<TYPE>]); empty = RAIL_MODEL
+    default: ""
+  secrets_json:
+    description: toJSON(secrets)
+    required: true
+  vars_json:
+    description: toJSON(vars)
+    required: true
+
+outputs:
+  provider:
+    description: Chosen provider
+    value: ${{ steps.choose.outputs.provider }}
+  model:
+    description: Model to pass with --model ("" = the action default)
+    value: ${{ steps.choose.outputs.model }}
+
+runs:
+  using: composite
+  steps:
+    - id: choose
+      shell: bash
+      run: python3 -I "${{ github.action_path }}/provider.py"
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        GH_REPO: ${{ github.repository }}
+        RAIL_ISSUE: ${{ inputs.issue }}
+        RAIL_BY_QUEUE: ${{ inputs.from_queue }}
+        RAIL_QUEUE_MODEL: ${{ inputs.model }}
+        RAIL_SECRETS_JSON: ${{ inputs.secrets_json }}
+        RAIL_VARS: ${{ inputs.vars_json }}

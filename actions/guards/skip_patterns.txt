@@ -1,0 +1,22 @@
+# Added lines that skip, disable or focus tests. One Python regex per line; lines starting
+# with `#` are comments. guards.py checks them against the `+` lines of the PR's diff (every
+# file, not only test files: a skip can live in a conftest or a helper).
+# Keep each one narrow: a false positive blocks an honest PR. Every pattern needs a case in
+# tests/test_guards.py (SkipPatterns) that matches it and one near miss that does not.
+#
+# Python: pytest and unittest
+@pytest\.mark\.(skip|skipif|xfail)\b
+\bpytest\.(skip|xfail|importorskip)\s*\(
+@unittest\.(skip|skipIf|skipUnless|expectedFailure)\b
+\bself\.skipTest\s*\(
+# JavaScript / TypeScript: jest, vitest, mocha, jasmine
+\b(it|describe|test|context|suite)\.(skip|only)\s*\(
+\b(xit|xdescribe|xtest|xcontext|fit|fdescribe|ftest)\s*\(
+\bfocus\s*:\s*true\b
+# Ruby: rspec, minitest
+^\s*(pending|skip)(\s*\(|\s+["'])
+# Go
+\bt\.Skip(Now|f)?\s*\(
+# Java / Kotlin: JUnit
+@Disabled\b
+@Ignore\b

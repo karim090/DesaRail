@@ -1,0 +1,40 @@
+name: DesaRail queue
+description: Runs the queue tests and then the queue (decides which `agent` issue to dispatch). Used by the queue reusable workflow.
+
+# Path-agnostic: the reusable workflow checks this repo out at its own commit and calls
+# `./<checkout path>/actions/queue`, so a consumer pinning the reusable by sha runs this exact
+# code. `github.action_path` points at this folder.
+inputs:
+  dry_run:
+    description: Print the decision without touching labels nor dispatching
+    default: "false"
+  github_token:
+    description: Token of the calling repo (labels, comments, workflow run)
+    required: true
+  notify_webhook:
+    description: URL that receives a JSON POST when the queue blocks or pauses (optional)
+    default: ""
+  spend_token:
+    description: Read-only (Actions) token over the owner's repos, to sum the month's spend; empty = no metered provider is used
+    default: ""
+  vars_json:
+    description: toJSON(vars); every RAIL_* setting comes from here
+    default: ""
+  secret_names:
+    description: Comma-separated NAMES of the provider secrets that are set; names only, never values
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # The tests run first on every pass: a queue whose rules broke does not get to act.
+    - shell: bash
+      run: python3 -I "${{ github.action_path }}/../../tests/test_queue.py"
+    - shell: bash
+      run: python3 -I "${{ github.action_path }}/agent_queue.py" ${{ inputs.dry_run == 'true' && '--dry-run' || '' }}
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        RAIL_NOTIFY_WEBHOOK: ${{ inputs.notify_webhook }}
+        RAIL_SPEND_TOKEN: ${{ inputs.spend_token }}
+        RAIL_VARS: ${{ inputs.vars_json }}
+        RAIL_SECRET_NAMES: ${{ inputs.secret_names }}

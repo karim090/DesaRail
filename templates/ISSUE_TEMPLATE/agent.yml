@@ -1,0 +1,34 @@
+# Copy to .github/ISSUE_TEMPLATE/agent.yml. The issue is the contract: "Out of scope" keeps the
+# agent from expanding, the scenarios give it a verifiable definition of done.
+name: Task for the agent
+description: Issue the queue dispatches to the agent (label `agent`, added by an admin)
+labels: []
+body:
+  - type: textarea
+    id: brief
+    attributes:
+      label: Brief
+      description: What has to be achieved, and why.
+    validations:
+      required: true
+  - type: textarea
+    id: scenarios
+    attributes:
+      label: Scenarios
+      description: The queue requires at least one. Use GIVEN / WHEN / THEN.
+      placeholder: "GIVEN ... WHEN ... THEN ..."
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+    validations:
+      required: false
+  - type: textarea
+    id: depends-on
+    attributes:
+      label: Depends on
+      description: "Only `#N` issues of this repo, one per line. EVERY `#N` here counts as a dependency, even in a sentence. Leave empty if none."
+    validations:
+      required: false

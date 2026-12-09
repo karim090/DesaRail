@@ -1,0 +1,217 @@
+name: DesaRail - guards (reusable)
+
+# Called by templates/workflows/guards.yml on `pull_request_target`: GitHub takes that wrapper
+# from the base branch, so a PR cannot edit the guard that judges it. Two checks:
+#
+#   guards     guards.py reads the PR through the API. Never runs the PR's code.
+#   red-green  on the bot's `bug` PRs, the PR's tests must fail on the base sha (job `red`) and
+#              pass on the PR head (job `green`). The verdict comes from those JOB RESULTS:
+#              the code under test can write to the job's outputs, not to its result.
+#
+# Every job checks out DesaRail itself at `job.workflow_sha` (the commit of THIS file that the
+# caller pinned) and runs the scripts from there, never from a moving tag.
+# Only `red` and `green` check out PR code, and only when `resolve` says the bot authored or
+# pushed to the PR: contents read-only, no secrets, no persisted credentials, no cache.
+# Permissions: the wrapper sets the ceiling; each job here lowers it to what it needs.
+on:
+  workflow_call:
+    inputs:
+      pr:
+        type: number
+        default: 0
+
+jobs:
+  # First, on a GitHub-hosted runner: refuse a self-hosted RAIL_RUNS_ON on a public repository
+  # (anyone's PR could run code on your machines). Every other job runs on the label it outputs.
+  runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAIL_RUNS_ON: ${{ vars.RAIL_RUNS_ON }}
+        run: python3 -I .desarail/actions/runner/runner.py "${{ github.repository }}"
+
+  # `if: always()`: if `runner` failed this job must FAIL, not be skipped (a skipped required
+  # check counts as success). It only reads the API, so falling back to a GitHub-hosted runner is safe.
+  guards:
+    needs: runner
+    if: always()
+    runs-on: ${{ needs.runner.outputs.label || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Runner check failed
+        if: needs.runner.result != 'success'
+        run: |
+          echo "::error::the runner check failed (see the runner job): not judging this PR"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - uses: ./.desarail/actions/guards
+        with:
+          mode: guards
+          github_token: ${{ github.token }}
+          repo: ${{ github.repository }}
+          pr: ${{ inputs.pr || github.event.pull_request.number }}
+          bot: ${{ vars.RAIL_BOT }}
+          protected_paths: ${{ vars.RAIL_PROTECTED_PATHS }}
+
+  resolve:
+    needs: runner
+    runs-on: ${{ needs.runner.outputs.label }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      applicable: ${{ steps.r.outputs.applicable }}
+      reason: ${{ steps.r.outputs.reason }}
+      base_sha: ${{ steps.r.outputs.base_sha }}
+      head_sha: ${{ steps.r.outputs.head_sha }}
+      files: ${{ steps.r.outputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - id: r
+        uses: ./.desarail/actions/guards
+        with:
+          mode: resolve
+          github_token: ${{ github.token }}
+          repo: ${{ github.repository }}
+          pr: ${{ inputs.pr || github.event.pull_request.number }}
+          bot: ${{ vars.RAIL_BOT }}
+
+  # Base sha + only the PR's test files copied in: must end with a test failure.
+  red:
+    needs: [runner, resolve]
+    if: needs.resolve.outputs.applicable == 'true' && vars.RAIL_TEST_COMMAND != '' && needs.resolve.outputs.files != '[]'
+    runs-on: ${{ needs.runner.outputs.label }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      exit_code: ${{ steps.run.outputs.exit_code }}
+      tail: ${{ steps.run.outputs.tail }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.base_sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.head_sha }}
+          path: head
+          persist-credentials: false
+      # Last step on purpose: nothing after it can be influenced by what the tests left behind.
+      - id: run
+        uses: ./.desarail/actions/guards
+        with:
+          mode: run
+          phase: red
+          test_command: ${{ vars.RAIL_TEST_COMMAND }}
+          red_exit_codes: ${{ vars.RAIL_RED_EXIT_CODES }}
+          files: ${{ needs.resolve.outputs.files }}
+          base_dir: ${{ github.workspace }}/base
+          head_dir: ${{ github.workspace }}/head
+
+  # PR head: must pass.
+  green:
+    needs: [runner, resolve]
+    if: needs.resolve.outputs.applicable == 'true' && vars.RAIL_TEST_COMMAND != '' && needs.resolve.outputs.files != '[]'
+    runs-on: ${{ needs.runner.outputs.label }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      exit_code: ${{ steps.run.outputs.exit_code }}
+      tail: ${{ steps.run.outputs.tail }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.head_sha }}
+          path: head
+          persist-credentials: false
+      - id: run
+        uses: ./.desarail/actions/guards
+        with:
+          mode: run
+          phase: green
+          test_command: ${{ vars.RAIL_TEST_COMMAND }}
+          red_exit_codes: ${{ vars.RAIL_RED_EXIT_CODES }}
+          files: ${{ needs.resolve.outputs.files }}
+          base_dir: ${{ github.workspace }}/base
+          head_dir: ${{ github.workspace }}/head
+
+  # Always runs and always says why: a skipped required check counts as success on GitHub.
+  red-green:
+    name: red-green
+    needs: [runner, resolve, red, green]
+    if: always()
+    # Only reads job results: never needs the self-hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    # The verdict uses the *_RESULT values; exit codes and tails only go to the summary.
+    env:
+      RG_RUNNER_RESULT: ${{ needs.runner.result }}
+      RG_RESOLVE_RESULT: ${{ needs.resolve.result }}
+      RG_APPLICABLE: ${{ needs.resolve.outputs.applicable }}
+      RG_REASON: ${{ needs.resolve.outputs.reason }}
+      RG_FILES: ${{ needs.resolve.outputs.files }}
+      RG_BASE_SHA: ${{ needs.resolve.outputs.base_sha }}
+      RG_HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
+      RG_RED_RESULT: ${{ needs.red.result }}
+      RG_GREEN_RESULT: ${{ needs.green.result }}
+      RG_RED_EXIT: ${{ needs.red.outputs.exit_code }}
+      RG_GREEN_EXIT: ${{ needs.green.outputs.exit_code }}
+      RG_RED_TAIL: ${{ needs.red.outputs.tail }}
+      RG_GREEN_TAIL: ${{ needs.green.outputs.tail }}
+      RAIL_TEST_COMMAND: ${{ vars.RAIL_TEST_COMMAND }}
+      RAIL_RED_EXIT_CODES: ${{ vars.RAIL_RED_EXIT_CODES }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .desarail
+          persist-credentials: false
+      - uses: ./.desarail/actions/guards
+        with:
+          mode: verdict

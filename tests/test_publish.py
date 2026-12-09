@@ -1,0 +1,118 @@
+"""The push happens AFTER the agent, with a token minted for it: an App token lives one hour and
+a long run that pushed with its starting token lost all its work."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions", "publish"))
+import publish  # noqa: E402
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+
+class Plan(unittest.TestCase):
+    def actions(self, **kw):
+        args = dict(issue="7", task_type="feature", base="main", has_branch=True, ahead=2,
+                    open_pr=None, automerge="", reviewer="")
+        args.update(kw)
+        return [a for a, _ in publish.plan(**args)]
+
+    def test_new_work_is_pushed_then_pr_then_automerge(self):
+        self.assertEqual(self.actions(), ["push", "create_pr", "automerge", "delete_partial"])
+
+    def test_no_branch_or_no_commits_publishes_nothing(self):
+        self.assertEqual(self.actions(has_branch=False), ["notice"])
+        self.assertEqual(self.actions(ahead=0), ["notice"])
+
+    def test_existing_pr_is_not_duplicated(self):
+        self.assertNotIn("create_pr", self.actions(open_pr=12))
+
+    def test_rescue_force_pushes_with_lease_and_never_opens_a_pr(self):
+        self.assertEqual(self.actions(task_type="rescue", open_pr=12), ["push_lease"])
+        self.assertEqual(self.actions(task_type="rescue", open_pr=None), ["push_lease", "error"])
+
+    def test_automerge_false_mentions_the_reviewer_instead(self):
+        acts = self.actions(automerge="false", reviewer="@alice")
+        self.assertNotIn("automerge", acts)
+        self.assertIn("mention", acts)
+        self.assertEqual(self.actions(automerge="FALSE"), ["push", "create_pr", "delete_partial"])
+
+
+class Body(unittest.TestCase):
+    def test_closes_is_added_once(self):
+        self.assertTrue(publish.body_for("7", "## What changes\nx").startswith("Closes #7"))
+        self.assertEqual(publish.body_for("7", "Fixes #7\nx").count("#7"), 1)
+
+    def test_other_issue_number_does_not_count(self):
+        self.assertTrue(publish.body_for("7", "Closes #70").startswith("Closes #7\n"))
+
+    def test_missing_body_gives_a_stub_the_guards_reject(self):
+        self.assertIn(publish.STUB, publish.body_for("7", ""))
+
+
+class Main(unittest.TestCase):
+    """Fake git/gh: every push carries the token given to THIS step, never another one."""
+
+    def fake(self, has_branch=True, ahead="2", prs="[]"):
+        calls = []
+
+        def run(args, check=True, env=None):
+            calls.append(args)
+            out = ""
+            if args[:2] == ["git", "rev-parse"]:
+                return SimpleNamespace(returncode=0 if has_branch else 1, stdout="", stderr="")
+            if "rev-list" in args:
+                out = ahead
+            elif args[:3] == ["gh", "pr", "list"]:
+                out = prs
+            elif args[:3] == ["gh", "issue", "view"]:
+                out = json.dumps({"title": "Fix it"})
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        return run, calls
+
+    def env(self, **kw):
+        tmp = tempfile.mkdtemp()
+        e = {"ISSUE": "7", "REPO": "o/r", "GH_TOKEN": "fresh-token", "BASE": "main", "RUNNER_TEMP": tmp}
+        e.update(kw)
+        return e
+
+    def test_push_uses_the_fresh_token_and_resets_older_headers(self):
+        run, calls = self.fake()
+        self.assertEqual(publish.main(self.env(), run), 0)
+        pushes = [c for c in calls if "push" in c]
+        self.assertTrue(pushes)
+        for c in pushes:
+            headers = [c[i + 1] for i, a in enumerate(c) if a == "-c"]
+            self.assertEqual(headers[0], "http.https://github.com/.extraheader=")
+            self.assertIn(publish.git_auth("fresh-token")[3], headers)
+
+    def test_empty_token_refuses_to_run(self):
+        run, calls = self.fake()
+        with self.assertRaises(SystemExit):
+            publish.main(self.env(GH_TOKEN=""), run)
+        self.assertEqual(calls, [])
+
+    def test_nothing_to_publish_makes_no_push(self):
+        run, calls = self.fake(has_branch=False)
+        self.assertEqual(publish.main(self.env(), run), 0)
+        self.assertFalse([c for c in calls if "push" in c or c[:3] == ["gh", "pr", "create"]])
+
+
+class Wiring(unittest.TestCase):
+    """agent.yml must mint a NEW token after the agent and publish with it (not the agent's)."""
+
+    def test_publish_step_uses_a_token_minted_after_the_agent(self):
+        text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
+        agent = text.index("id: agent\n")
+        fresh = text.index("id: publish_token")
+        publish_step = text.index("actions/publish/publish.py")
+        self.assertLess(agent, fresh)
+        self.assertLess(fresh, publish_step)
+        self.assertIn("GH_TOKEN: ${{ steps.publish_token.outputs.token }}", text[fresh:])
+
+
+if __name__ == "__main__":
+    unittest.main()

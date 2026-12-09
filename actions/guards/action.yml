@@ -1,0 +1,99 @@
+name: DesaRail guards
+description: Guards and red→green checks for the agent's pull requests. Used by the reusable guards.yml.
+
+# One composite, four modes, so every job of guards.yml runs the same reviewed copy of the
+# scripts (checked out at the reusable workflow's own sha, never at the PR's).
+inputs:
+  mode:
+    description: "guards | resolve | run | verdict"
+    required: true
+  github_token:
+    description: Token of the calling repo (reads the PR and the issue, comments). Only for guards and resolve.
+    default: ""
+  repo:
+    description: owner/repo of the PR
+    default: ""
+  pr:
+    description: PR number
+    default: ""
+  bot:
+    description: Login of the agent's machine user (RAIL_BOT)
+    default: ""
+  protected_paths:
+    description: Extra protected paths (RAIL_PROTECTED_PATHS)
+    default: ""
+  phase:
+    description: "run mode: red | green"
+    default: ""
+  test_command:
+    description: RAIL_TEST_COMMAND, with {files}
+    default: ""
+  red_exit_codes:
+    description: RAIL_RED_EXIT_CODES (comma-separated; empty = any non-zero counts as red)
+    default: ""
+  files:
+    description: JSON list of the PR's test files (from resolve)
+    default: "[]"
+  base_dir:
+    description: run mode, base checkout directory
+    default: ""
+  head_dir:
+    description: run mode, head checkout directory
+    default: ""
+
+outputs:
+  applicable:
+    value: ${{ steps.resolve.outputs.applicable }}
+  reason:
+    value: ${{ steps.resolve.outputs.reason }}
+  base_sha:
+    value: ${{ steps.resolve.outputs.base_sha }}
+  head_sha:
+    value: ${{ steps.resolve.outputs.head_sha }}
+  files:
+    value: ${{ steps.resolve.outputs.files }}
+  exit_code:
+    value: ${{ steps.run.outputs.exit_code }}
+  tail:
+    value: ${{ steps.run.outputs.tail }}
+
+runs:
+  using: composite
+  steps:
+    # Logic broken = check red, never a silent pass.
+    - if: inputs.mode == 'guards' || inputs.mode == 'resolve'
+      shell: bash
+      run: python3 -I "${{ github.action_path }}/../../tests/test_guards.py" && python3 -I "${{ github.action_path }}/../../tests/test_red_green.py"
+    - if: inputs.mode == 'guards'
+      shell: bash
+      run: python3 -I "${{ github.action_path }}/guards.py" "$REPO" "$PR"
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        REPO: ${{ inputs.repo }}
+        PR: ${{ inputs.pr }}
+        RAIL_BOT: ${{ inputs.bot }}
+        RAIL_PROTECTED_PATHS: ${{ inputs.protected_paths }}
+    - id: resolve
+      if: inputs.mode == 'resolve'
+      shell: bash
+      run: python3 -I "${{ github.action_path }}/red_green.py" resolve "$REPO" "$PR"
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        REPO: ${{ inputs.repo }}
+        PR: ${{ inputs.pr }}
+        RAIL_BOT: ${{ inputs.bot }}
+    - id: run
+      if: inputs.mode == 'run'
+      shell: bash
+      run: python3 -I "${{ github.action_path }}/red_green.py" run "$PHASE"
+      env:
+        PHASE: ${{ inputs.phase }}
+        RAIL_TEST_COMMAND: ${{ inputs.test_command }}
+        RAIL_RED_EXIT_CODES: ${{ inputs.red_exit_codes }}
+        RG_FILES: ${{ inputs.files }}
+        RG_BASE_DIR: ${{ inputs.base_dir }}
+        RG_HEAD_DIR: ${{ inputs.head_dir }}
+    - if: inputs.mode == 'verdict'
+      shell: bash
+      # Reads RG_* and RAIL_* from the job's env (set from `needs.*` in guards.yml).
+      run: python3 -I "${{ github.action_path }}/red_green.py" verdict
