@@ -216,6 +216,7 @@ wrapper can have any name. DesaRail's own repo does this: there `agent.yml`, `qu
 Add a `CLAUDE.md` at the root that says how to install dependencies and run the tests. If the
 agent needs extra setup (browsers, system packages), put it in `.github/desarail/prepare.sh`;
 it runs before the agent with Python 3.12 available, and a failure there does not stop the run.
+It has no git credential: if it needs a private dependency, give it its own.
 
 Create the labels `agent`, `in-progress`, `blocked`, `paused` and `bug` (and `type:*`, `area:*`
 if you use them).

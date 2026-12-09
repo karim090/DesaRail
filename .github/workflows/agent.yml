@@ -89,7 +89,7 @@ jobs:
     steps:
       # No stored credential: checkout v7 keeps GITHUB_TOKEN in a file claude-code-action does
       # not clean, and git would push with it instead of the agent's token (github-actions[bot]
-      # pushes start no guards). The action sets up the agent token; publish sends its own.
+      # pushes start no guards). Git gets the agent token right before the agent (below).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -157,6 +157,18 @@ jobs:
           model: ${{ inputs.model }}
           secrets_json: ${{ toJSON(secrets) }}
           vars_json: ${{ toJSON(vars) }}
+
+      # In an `@claude` run the action fetches the PR branch BEFORE it sets up its own git
+      # credential, and a private repo needs one for that fetch. The agent token goes in the local
+      # config, where the action finds it and replaces it with its own helper.
+      - name: Git credential for the agent
+        shell: bash
+        env:
+          TOKEN: ${{ steps.agent_token.outputs.token }}
+        run: |
+          basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$basic"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $basic"
 
       - id: agent
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1

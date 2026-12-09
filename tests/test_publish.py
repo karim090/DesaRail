@@ -124,6 +124,14 @@ class Wiring(unittest.TestCase):
         for step in checkouts:
             self.assertIn("persist-credentials: false", step, step.splitlines()[0])
 
+    def test_git_has_the_agent_token_before_the_agent(self):
+        # In @claude mode the action fetches the PR branch before setting up its credential:
+        # without one, a private repo fails the fetch and the agent never starts.
+        text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
+        step = text[text.index("name: Git credential for the agent"):text.index("id: agent\n")]
+        self.assertIn("TOKEN: ${{ steps.agent_token.outputs.token }}", step)
+        self.assertIn("git config --local http.https://github.com/.extraheader", step)
+
 
 if __name__ == "__main__":
     unittest.main()
