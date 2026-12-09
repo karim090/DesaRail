@@ -54,4 +54,4 @@ cost real runs before it became a rule in code.
     separate file that claude-code-action did not clean, so in `@claude` runs git pushed as
     `github-actions[bot]`: pushes by that token start no `pull_request_target` run (no guards)
     and leave `pull_request` runs waiting for approval. Handled: the repo checkout keeps no
-    credential and git gets the agent token right before the agent.
+    credential and git gets the agent token right before the agent. See PR #5.
