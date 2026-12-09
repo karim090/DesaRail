@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -162,6 +163,26 @@ class Wiring(unittest.TestCase):
         self.assertGreaterEqual(len(checkouts), 2)
         for step in checkouts:
             self.assertIn("persist-credentials: false", step, step.splitlines()[0])
+
+    def test_test_runners_are_allowed_only_on_the_agents_own_pr(self):
+        # claude-code-action denies python, pytest, bash... on PRs authored by any bot, so
+        # `@claude` on the agent's PR pushed code it could not test. Lifting it for every PR
+        # would let `@claude` run another App's PR code (dependabot...) with our token.
+        text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
+        m = re.search(r"^\s*restrict_untrusted_prs: \$\{\{(.*)\}\}\s*$", text, re.M)
+        self.assertIsNotNone(m, "restrict_untrusted_prs must be set from an expression")
+        expr = m.group(1)
+        for gh_expr, py in (("&&", " and "), ("||", " or "),
+                            ("github.event.issue.user.login", "login"), ("vars.RAIL_BOT", "bot")):
+            expr = expr.replace(gh_expr, py)
+
+        def restrict(login, bot):
+            return eval(expr, {"__builtins__": {}}, {"login": login, "bot": bot})
+        self.assertEqual(restrict("app[bot]", "app[bot]"), "false")
+        self.assertEqual(restrict("dependabot[bot]", "app[bot]"), "true")
+        self.assertEqual(restrict("alice", "app[bot]"), "true")
+        self.assertEqual(restrict("app[bot]", ""), "true")
+        self.assertEqual(restrict("", ""), "true")  # dispatch: no issue in the event
 
     def test_git_has_the_agent_token_before_the_agent(self):
         # In @claude mode the action fetches the PR branch before setting up its credential:
