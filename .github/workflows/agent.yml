@@ -87,7 +87,12 @@ jobs:
       cancel-in-progress: false
     # Permissions are set by the wrapper (a reusable workflow cannot raise them).
     steps:
+      # No stored credential: checkout v7 keeps GITHUB_TOKEN in a file claude-code-action does
+      # not clean, and git would push with it instead of the agent's token (github-actions[bot]
+      # pushes start no guards). The action sets up the agent token; publish sends its own.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # DesaRail's own composites come from the SAME commit as this reusable, never from a
       # moving tag: this workflow receives the caller's secrets, so whoever could move a tag
