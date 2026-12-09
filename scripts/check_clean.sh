@@ -48,8 +48,8 @@ report "unfilled placeholder" \
   "$(grep -nEH -- '<owner>/<name>|<copyright holder>|TODO\(desarail\)' "${others[@]}" 2>/dev/null || true)"
 report "12-digit number (cloud account id?)" \
   "$(grep -nEH -- '\b[0-9]{12}\b' "${others[@]}" 2>/dev/null || true)"
-report "owner handle outside of 'karim090/DesaRail'" \
-  "$(grep -nEiH -- 'karim090' "${others[@]}" 2>/dev/null | grep -viE 'karim090/DesaRail' || true)"
+report "owner handle outside of 'karim090/DesaRail' and the author's public e-mail" \
+  "$(grep -nEiH -- 'karim090' "${others[@]}" 2>/dev/null | grep -viE 'karim090/DesaRail|karim090@gmail\.com' || true)"
 
 report "build artifacts tracked (bytecode, caches)" \
   "$(git ls-files | grep -E '(^|/)__pycache__/|\.py[co]$|(^|/)\.pytest_cache/' || true)"
