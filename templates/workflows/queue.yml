@@ -1,5 +1,6 @@
 # Copy to .github/workflows/queue.yml in the consuming repo. Events and permissions only: the
-# logic lives in karim090/DesaRail. The queue dispatches `agent.yml`, so keep that file name.
+# logic lives in karim090/DesaRail. The queue dispatches `agent.yml`: keep that file name, or set
+# the variable RAIL_AGENT_WORKFLOW to the name you chose.
 name: Queue
 
 on:

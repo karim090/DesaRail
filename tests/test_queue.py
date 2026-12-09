@@ -857,7 +857,7 @@ class Preflight(unittest.TestCase):
         with unittest.mock.patch.object(q, "api", lambda p: [[]] if "issues" in p or "pulls" in p else [{"workflow_runs": []}]), \
                 unittest.mock.patch.object(q, "gh", gh), \
                 unittest.mock.patch.object(q, "notify"), \
-                unittest.mock.patch.object(q, "previous_pause", lambda r: False), \
+                unittest.mock.patch.object(q, "previous_pause", lambda r, w: False), \
                 unittest.mock.patch.object(q, "read_preflight", lambda r, b: (rules, [], 42)), \
                 unittest.mock.patch.dict(os.environ, {**base, **env}, clear=True), \
                 unittest.mock.patch.object(sys, "argv", ["agent_queue.py"]), \
@@ -896,6 +896,7 @@ def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments
     calls = []
     pr_state, checks, comments = pr_state or {}, checks or {}, comments or {}
     steps = steps or {}
+    agent_wf = (env or {}).get("RAIL_AGENT_WORKFLOW") or q.AGENT_WORKFLOW
 
     def pr_json(n):
         issue_n = next(i for k, i in prs if k == n)
@@ -905,7 +906,8 @@ def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments
         return pr
 
     def api(path):
-        if f"{q.AGENT_WORKFLOW}/runs" in path:
+        calls.append(("api", path))
+        if f"/workflows/{agent_wf}/runs" in path:
             return [{"workflow_runs": list(runs)}]
         m = re.search(r"/runs/(\d+)/jobs", path)
         if m:
@@ -940,8 +942,8 @@ def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments
             return (logs or {}).get(int(args[2]), "")
         return ""
 
-    def dispatch(repo, n, task_type, model, max_turns):
-        calls.append(("workflow", "run", q.AGENT_WORKFLOW, f"issue={n}", f"type={task_type}"))
+    def dispatch(repo, n, task_type, model, max_turns, workflow=q.AGENT_WORKFLOW):
+        calls.append(("workflow", "run", workflow, f"issue={n}", f"type={task_type}"))
 
     full_env = {"GITHUB_REPOSITORY": "o/r", "RAIL_PROVIDERS": "oauth", "RAIL_PARALLEL": "3",
                 "RAIL_ADMINS": ADMIN, "RAIL_BOT": BOT, **(env or {})}
@@ -950,7 +952,7 @@ def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments
             unittest.mock.patch.object(q, "dispatch", dispatch), \
             unittest.mock.patch.object(q, "notify"), \
             unittest.mock.patch.object(q, "artifact_of", lambda r, i: (artifacts or {}).get(i)), \
-            unittest.mock.patch.object(q, "previous_pause", lambda r: False), \
+            unittest.mock.patch.object(q, "previous_pause", lambda r, w: calls.append(("pause", w)) and False), \
             unittest.mock.patch.object(q, "read_preflight", lambda r, b: (GOOD_RULES, [], 42)), \
             unittest.mock.patch.object(q, "has_guards", lambda c: True), \
             unittest.mock.patch.dict(os.environ, full_env, clear=True), \
@@ -965,7 +967,7 @@ def comments_on(calls, n):
 
 
 def dispatches(calls):
-    return [a for a in calls if a[:3] == ("workflow", "run", q.AGENT_WORKFLOW)]
+    return [a for a in calls if a[:2] == ("workflow", "run")]
 
 
 def open_issue(n, *labels, body=""):
@@ -1086,6 +1088,46 @@ class ParallelByIssue(unittest.TestCase):
         self.assertIn("decision=no candidates", out)
         out, calls = run_main(self, [good(5, "agent")], labeler=ADMIN)
         self.assertEqual([d[3] for d in dispatches(calls)], ["issue=5"])
+
+    # --- wrapper file names -------------------------------------------------------------
+    def test_workflow_names_default_to_the_template_files(self):
+        # Adopters who set nothing must keep working exactly as before v0.1.1.
+        out, calls = run_main(self, [good(5, "agent")])
+        self.assertEqual([d[2] for d in dispatches(calls)], ["agent.yml"])
+        self.assertIn(("pause", "queue.yml"), calls)
+
+    def test_renamed_wrappers_are_dispatched_and_read(self):
+        # DesaRail's own repo: agent.yml/queue.yml there are the reusables, which cannot be
+        # dispatched; the queue must use the wrappers for dispatching AND for reading runs.
+        env = {"RAIL_AGENT_WORKFLOW": "rail-agent.yml", "RAIL_QUEUE_WORKFLOW": "rail-queue.yml"}
+        out, calls = run_main(self, [good(5, "agent")], env=env)
+        self.assertEqual([d[2] for d in dispatches(calls)], ["rail-agent.yml"])
+        self.assertIn(("pause", "rail-queue.yml"), calls)
+        paths = [c[1] for c in calls if c[0] == "api"]
+        self.assertTrue(any("/workflows/rail-agent.yml/runs" in p for p in paths))
+        self.assertFalse(any("/workflows/agent.yml/" in p for p in paths))
+
+    def test_renamed_agent_runs_still_occupy_the_repo(self):
+        # If runs were still read from agent.yml, a live run would be invisible and the queue
+        # would dispatch a second agent on top of it.
+        env = {"RAIL_AGENT_WORKFLOW": "rail-agent.yml"}
+        live = {"id": 9, "status": "in_progress", "display_title": "Agent #4",
+                "created_at": "2026-10-21T09:00:00Z", "updated_at": "2026-10-21T09:00:00Z"}
+        out, calls = run_main(self, [good(4, "agent", "in-progress"), good(5, "agent")],
+                              runs=[live], env={**env, "RAIL_PARALLEL": "1"})
+        self.assertEqual(dispatches(calls), [])
+
+    def test_bad_workflow_name_dispatches_nothing(self):
+        # It goes into API paths and `gh workflow run`: a path or a non-yml value is refused loudly.
+        out, calls = run_main(self, [good(5, "agent")], env={"RAIL_AGENT_WORKFLOW": "../x.yml"})
+        self.assertEqual(dispatches(calls), [])
+        self.assertIn("decision=bad workflow name", out)
+
+    def test_workflow_file_accepts_only_bare_yml_names(self):
+        self.assertEqual(q.workflow_file({}, "K", "agent.yml"), "agent.yml")
+        self.assertEqual(q.workflow_file({"K": " rail-agent.yaml "}, "K", "agent.yml"), "rail-agent.yaml")
+        for bad in ("../x.yml", "dir/x.yml", "x.sh", ".yml", "x.yml?per_page=1"):
+            self.assertIsNone(q.workflow_file({"K": bad}, "K", "agent.yml"), bad)
 
     # --- attribution --------------------------------------------------------------------
     def test_issue_of_run_reads_the_title(self):

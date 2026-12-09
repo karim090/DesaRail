@@ -242,6 +242,8 @@ Empty or invalid = default; nothing defaults to "paused".
 | `RAIL_REVIEWER` | (empty) | Login mentioned on PRs that wait for a human. |
 | `RAIL_PAUSED` | `false` | `true` = the queue dispatches nothing and touches no labels. |
 | `RAIL_AUTOMERGE` | `true` | `false` = agent PRs wait for a human instead of enabling auto-merge. |
+| `RAIL_AGENT_WORKFLOW` | `agent.yml` | File name of your agent wrapper in `.github/workflows/`, if you named it differently. The queue dispatches it and reads its runs. Bare `.yml`/`.yaml` name only. Keep the workflow's `name: Agent`. |
+| `RAIL_QUEUE_WORKFLOW` | `queue.yml` | File name of your queue wrapper, if you named it differently (the queue reads its own previous runs). |
 | `RAIL_NO_RESCUE` | `false` | `true` = stuck PRs wait for a human instead of being rescued. |
 | `RAIL_ORPHAN_GRACE_MIN` | `15` | Minutes before an `in-progress` issue with no run and no PR is declared orphaned. |
 | `RAIL_MAX_RESCUES` | `3` | Automatic rescues per PR. |

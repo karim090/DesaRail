@@ -66,6 +66,7 @@ Configuration (Actions variables, through RAIL_VARS; missing or invalid = defaul
   reported `utilization >= threshold` (5h or 7d window, future reset), the provider counts as
   exhausted until that reset, like a cut. Without readable data it is not applied.
 - RAIL_PARALLEL: issues at a time per repo (default 1). `Depends on` is always respected.
+- RAIL_AGENT_WORKFLOW / RAIL_QUEUE_WORKFLOW: wrapper file names (default agent.yml / queue.yml).
 - Labels `area:<x>` (optional): with parallel > 1, two issues sharing an `area:*` never run at
   the same time (one in flight, `in-progress` or with its PR open, occupies its areas). Without
   the label, no restriction. Parallel runs on the same files otherwise turn into rescues.
@@ -90,8 +91,28 @@ PAUSED = "paused"
 BUG = "bug"
 # Workflow files in the consuming repo (templates/workflows/). The queue reads the agent's runs
 # and dispatches it by file name; it reads its own previous runs to notice pause/resume.
+# RAIL_AGENT_WORKFLOW / RAIL_QUEUE_WORKFLOW rename them (DesaRail's own repo needs it: there these
+# names are the reusables themselves).
 AGENT_WORKFLOW = "agent.yml"
 QUEUE_WORKFLOW = "queue.yml"
+_WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]+\.ya?ml")
+
+
+def workflow_file(env, key, default):
+    """File name of a wrapper workflow from `key` (default if unset), or None if the value is
+    not a bare `.yml`/`.yaml` file name: it goes into API paths and `gh workflow run`. Pure."""
+    v = (env.get(key) or "").strip()
+    if not v:
+        return default
+    return v if _WORKFLOW_FILE.fullmatch(v) and not v.startswith(".") else None
+
+
+def agent_workflow(env):
+    return workflow_file(env, "RAIL_AGENT_WORKFLOW", AGENT_WORKFLOW)
+
+
+def queue_workflow(env):
+    return workflow_file(env, "RAIL_QUEUE_WORKFLOW", QUEUE_WORKFLOW)
 BRANCH_PREFIX = "agent/"
 _AGENT_BRANCH = re.compile(r"agent/issue-(\d+)")
 # Between `gh workflow run` and the run showing up in the API there is a delay (longer with a
@@ -1042,10 +1063,11 @@ def owner_spend(owner, now, token, run=subprocess.run):
     return sum_spend({x: month_spend(f"{owner}/{x}", now, run, env) for x in repos})
 
 
-def owner_quota(owner, repo, name, now, token, run=subprocess.run, max_runs=20):
+def owner_quota(owner, repo, name, now, token, run=subprocess.run, max_runs=20, workflow=AGENT_WORKFLOW):
     """Quota windows of the last finished run with `name` across ALL the owner's repos, or None if
     there is no readable data. With RAIL_SPEND_TOKEN it reads every repo; without it, only `repo`
-    (what `github.token` sees). The quota comes from the transcript and, if missing, the log."""
+    (what `github.token` sees). The quota comes from the transcript and, if missing, the log.
+    `workflow`: this repo's agent wrapper name, assumed for the owner's other repos too."""
     env = {**os.environ, "GH_TOKEN": token} if token else None
 
     def read(*args):
@@ -1061,7 +1083,7 @@ def owner_quota(owner, repo, name, now, token, run=subprocess.run, max_runs=20):
     repos = (owner_repos(owner, run, env) or []) if token else [repo.split("/")[1]]
     runs = []
     for x in repos:
-        found = (json_of(f"repos/{owner}/{x}/actions/workflows/{AGENT_WORKFLOW}/runs?status=completed&per_page=10")
+        found = (json_of(f"repos/{owner}/{x}/actions/workflows/{workflow}/runs?status=completed&per_page=10")
                  or {}).get("workflow_runs") or []
         runs += [(r["updated_at"], f"{owner}/{x}", r["id"]) for r in found
                  if r.get("conclusion") not in ("skipped", "cancelled")
@@ -1214,10 +1236,10 @@ def steps_of(repo, run_id):
             for j in page["jobs"] for s in j.get("steps") or []]
 
 
-def previous_pause(repo):
+def previous_pause(repo, workflow=QUEUE_WORKFLOW):
     """Pause state of the previous pass (the last successful one that is not this one), or None."""
     current = os.environ.get("GITHUB_RUN_ID")
-    runs = [r for page in api(f"repos/{repo}/actions/workflows/{QUEUE_WORKFLOW}/runs?status=success&per_page=10")
+    runs = [r for page in api(f"repos/{repo}/actions/workflows/{workflow}/runs?status=success&per_page=10")
             for r in page["workflow_runs"] if str(r["id"]) != current]
     if not runs:
         return None
@@ -1232,11 +1254,17 @@ def main():
     envr = rail_env(os.environ)
     grace = orphan_grace(envr)
     admins = allowed_labelers(envr)
+    agent_wf, queue_wf = agent_workflow(envr), queue_workflow(envr)
+    if agent_wf is None or queue_wf is None:
+        print("::error::RAIL_AGENT_WORKFLOW / RAIL_QUEUE_WORKFLOW must be a bare workflow file name "
+              f"like rail-agent.yml (got {envr.get('RAIL_AGENT_WORKFLOW')!r} / {envr.get('RAIL_QUEUE_WORKFLOW')!r})")
+        print(f"SUMMARY paused=true decision=bad workflow name dry_run={dry}")
+        return
 
     # Kill switch: before reading or touching anything. `agent` issues stay where they are.
     if paused(envr):
         print(f"SUMMARY paused=true decision=queue paused (RAIL_PAUSED=true) dry_run={dry}")
-        if not dry and previous_pause(repo) is False:
+        if not dry and previous_pause(repo, queue_wf) is False:
             notify(f"{name} paused", f"{repo}: RAIL_PAUSED=true. The queue does not dispatch until resumed.", repo)
         return
     # Preflight (fail closed): with auto-merge on, refuse to touch anything unless the default
@@ -1248,15 +1276,15 @@ def main():
             print(f"::error::preflight refused: {refusal}. Set it up as in docs/setup.md, or set "
                   "RAIL_AUTOMERGE=false so a human merges.")
             print(f"SUMMARY paused=true decision=preflight refused dry_run={dry}")
-            if not dry and previous_pause(repo) is False:
+            if not dry and previous_pause(repo, queue_wf) is False:
                 notify(f"{name}: queue refused to run", f"{repo}: {refusal}.", repo)
             return
-    resumes = not dry and previous_pause(repo) is True
+    resumes = not dry and previous_pause(repo, queue_wf) is True
     if not admins:
         print("::warning::RAIL_ADMINS is empty (or only lists RAIL_BOT): no `agent` label counts, "
               "nothing will be dispatched")
 
-    every = [r for page in api(f"repos/{repo}/actions/workflows/{AGENT_WORKFLOW}/runs?per_page=50")
+    every = [r for page in api(f"repos/{repo}/actions/workflows/{agent_wf}/runs?per_page=50")
              for r in page["workflow_runs"]]
     runs = [r for r in every
             if r["status"] in ("queued", "in_progress", "waiting", "pending", "requested")]
@@ -1323,7 +1351,7 @@ def main():
         if threshold >= 1:
             continue
         try:
-            quota = owner_quota(owner, repo, p, now, os.environ.get("RAIL_SPEND_TOKEN"))
+            quota = owner_quota(owner, repo, p, now, os.environ.get("RAIL_SPEND_TOKEN"), workflow=agent_wf)
         except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
             print(f"quota {p}: could not read ({e!r})")  # never stop the queue for being unable to read
             quota = None
@@ -1657,7 +1685,7 @@ def main():
         if dry:
             continue
         _label_provider(repo, n, provider, labels)
-        error = dispatch(repo, n, task_type, model, max_turns)
+        error = dispatch(repo, n, task_type, model, max_turns, workflow=agent_wf)
         if error:
             # Without a run, `in-progress` leaves it orphaned and the next pass marks it
             # `blocked` as if the agent had failed.
@@ -1680,7 +1708,7 @@ def rescue(repo, n, pr, sha, reason, provider, labels, envr, k=1, limit=MAX_RESC
     """Relaunches the agent on the branch of a stuck PR (`type=rescue`) and leaves the mark."""
     model, max_turns = resolve("rescue", envr)
     _label_provider(repo, n, provider, [l["name"] for l in labels])
-    error = dispatch(repo, n, "rescue", model, max_turns)
+    error = dispatch(repo, n, "rescue", model, max_turns, workflow=agent_workflow(envr))
     if error:
         print(f"::warning::rescue of #{n} (PR #{pr}) failed: {error}")
         return
@@ -1693,21 +1721,21 @@ def rescue(repo, n, pr, sha, reason, provider, labels, envr, k=1, limit=MAX_RESC
        + rescue_mark(pr, sha))
 
 
-def dispatch(repo, n, task_type, model, max_turns, run=subprocess.run):
+def dispatch(repo, n, task_type, model, max_turns, run=subprocess.run, workflow=AGENT_WORKFLOW):
     """Launches the agent workflow for #n; returns None or the gh error.
 
     A wrapper that does not declare type/model/max_turns (an older copy of the template) rejects
     the WHOLE dispatch with 422 "Unexpected inputs", which would stop every repo still on it.
     In that case retry with `issue` only and warn.
     """
-    base = ["gh", "workflow", "run", AGENT_WORKFLOW, "-R", repo, "-f", f"issue={n}"]
+    base = ["gh", "workflow", "run", workflow, "-R", repo, "-f", f"issue={n}"]
     r = run([*base, "-f", f"type={task_type}", "-f", f"model={model}",
              "-f", f"max_turns={max_turns}"], capture_output=True, text=True)
     if r.returncode == 0:
         return None
     if "Unexpected inputs" not in r.stderr:
         return r.stderr.strip()
-    print(f"::warning::{AGENT_WORKFLOW} of {repo} does not declare type/model/max_turns: dispatching "
+    print(f"::warning::{workflow} of {repo} does not declare type/model/max_turns: dispatching "
           f"#{n} with issue only (type={task_type} model={model} max_turns={max_turns} are lost)")
     r = run(base, capture_output=True, text=True)
     return None if r.returncode == 0 else r.stderr.strip()
