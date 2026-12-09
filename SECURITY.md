@@ -78,8 +78,14 @@ control closes and, as importantly, what stays open. Read it before enabling aut
   agent can merge, not what it tries.
 - **Self-hosted runners on public repos.** GitHub recommends self-hosted runners only for private
   repositories: a fork's PR can run code on them. DesaRail's reusables refuse it — their first
-  job, on a GitHub-hosted runner, fails if the repository is public and `RAIL_RUNS_ON` is not a
-  GitHub-hosted label. Public repos run on GitHub-hosted runners.
+  job fails if the repository is public and `RAIL_RUNS_ON` is not a GitHub-hosted label, so no job
+  that runs PR code is ever scheduled there. Public repos run on GitHub-hosted runners. That first
+  job runs on a GitHub-hosted runner when the event says the repo is public, and on `RAIL_RUNS_ON`
+  otherwise: in a private repo, so it costs no hosted minutes, and on events with no repository in
+  the payload (the queue's cron). It only runs DesaRail's code from the pinned commit, and it
+  reads the visibility again by API and refuses if it cannot. So on a public repo with a
+  self-hosted `RAIL_RUNS_ON`, the worst case is that this one trusted job runs on your runner and
+  refuses.
 - **Pin DesaRail by commit sha.** The reusables receive your secrets and `guards / guards` is your required
   check. Call them with `@<full commit sha>` of a release you reviewed, not `@v0`: whoever can move
   a tag controls both.
