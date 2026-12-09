@@ -66,8 +66,11 @@ owners — the "the bot never counts as an admin" rule and `RAIL_ADMINS` depend 
 
 **Step by step**
 
-1. Open the registration form with the permissions pre-filled (GitHub's "register a GitHub App
-   using URL parameters"). Replace `<your-app-name>` with a name of your choice:
+1. **Sign in to GitHub first**, then open the registration form with the permissions pre-filled
+   (GitHub's "register a GitHub App using URL parameters"). If the link sends you through the
+   login page, the redirect keeps only the first parameter and the permissions come back empty:
+   open the link again once signed in. Replace `<your-app-name>` with a name of your choice
+   (app names are global):
 
    - Personal account:
      `https://github.com/settings/apps/new?name=<your-app-name>&description=DesaRail%20agent&url=https://github.com/karim090/DesaRail&public=false&webhook_active=false&contents=write&issues=write&pull_requests=write&metadata=read&checks=read&actions=read`
@@ -76,9 +79,8 @@ owners — the "the bot never counts as an admin" rule and `RAIL_ADMINS` depend 
 
 2. **Check the form before creating it.** Repository permissions: Contents, Issues and Pull
    requests **Read and write**; Metadata, Checks and Actions **Read-only**; **Workflows: No
-   access**; everything else No access. Webhook inactive; "Only on this account". (The
-   per-permission parameter names follow the rule in GitHub's doc; if one was not applied, set it
-   by hand.)
+   access**; everything else No access. Webhook inactive; "Only on this account". If any of
+   them is not pre-filled, set it by hand.
 3. Create it, then **install it only on the repos that use DesaRail** ("Only select repositories").
 4. On the App's page, copy the **Client ID** and **generate a private key** (a `.pem` file).
 5. In each repo (or the organization):
