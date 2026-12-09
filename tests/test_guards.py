@@ -12,6 +12,8 @@ import sys
 import unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I runs leave it out
+from words import V, tr  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "actions", "guards"))
 sys.path.insert(0, os.path.join(ROOT, "actions", "queue"))
 import guards  # noqa: E402
@@ -23,7 +25,7 @@ BODY_OK = ("## What changes\nThe queue warns.\n\n## Out of scope\nNothing.\n\n"
 PATTERNS = guards.load_skip_patterns()
 
 
-def pr(branch="agent/issue-7", author=BOT, body=BODY_OK, repo="o/r", **kw):
+def pr(branch=tr("agent/issue-7"), author=BOT, body=BODY_OK, repo="o/r", **kw):
     return {"head": {"ref": branch, "sha": "h" * 40, "repo": {"full_name": repo}},
             "base": {"sha": "b" * 40}, "user": {"login": author}, "body": body,
             "additions": 10, "deletions": 0, "changed_files": 1, **kw}
@@ -51,7 +53,7 @@ class WhoIsJudged(unittest.TestCase):
 
     def test_human_pr_with_a_bot_push_is_judged(self):
         # The bot can push commits onto a human's PR; those commits get the same guards.
-        p = pr("agent/issue-7", author="alice", body="")
+        p = pr(tr("agent/issue-7"), author="alice", body="")
         self.assertTrue(decide(p, pushed=True))
         p = pr("feature/x", author="alice", body=BODY_OK)
         self.assertEqual(decide(p, [f("src/a.py", "added")], pushed=False), [])
@@ -78,8 +80,8 @@ class WhoIsJudged(unittest.TestCase):
         self.assertTrue(decide(pr(author="alice", body="")))
 
     def test_issue_always_comes_from_the_branch(self):
-        self.assertEqual(guards.issue_of("agent/issue-5"), 5)
-        for branch in ("agent/issue-x", "agent/issue-5/x", "deploy/abc", ""):
+        self.assertEqual(guards.issue_of(tr("agent/issue-5")), 5)
+        for branch in (tr("agent/issue-x"), tr("agent/issue-5/x"), "deploy/abc", ""):
             self.assertIsNone(guards.issue_of(branch))
 
 
@@ -252,7 +254,7 @@ class Main(unittest.TestCase):
     def test_bug_body_needs_no_red_green_text(self):
         # The evidence is measured and posted by red-green; asking the agent to copy it into the
         # body only rewarded writing the right words. So the issue's labels are not even read.
-        calls, gh = self.fake(pr(), labels=["bug"])
+        calls, gh = self.fake(pr(), labels=[tr("bug")])
         self.assertEqual(self.run_main(gh)[0], 0)
         self.assertFalse([c for c in calls if c[-1].endswith("/issues/7")])
 

@@ -321,8 +321,39 @@ Empty or invalid = default; nothing defaults to "paused".
 | `RAIL_PROTECTED_PATHS` | (empty) | Comma-separated globs added to the built-in protected paths. |
 | `RAIL_TEST_COMMAND` | (empty) | Command for red → green, with `{files}` replaced by the PR's test files. Empty = bug PRs are "not verified" and wait for a human. |
 | `RAIL_RED_EXIT_CODES` | (empty) | Comma-separated exit codes that count as "red" (for pytest: `1`). Empty = any non-zero. |
+| `RAIL_VOCABULARY` | (empty = the defaults) | JSON with the words you change: labels, task type names, issue headings, branch and artifact names, run title. See below. |
 
 `<NAME>` is the provider name upper-cased with `-` turned into `_`.
+
+**Your own words (`RAIL_VOCABULARY`).** One JSON object with only the keys you change; every
+DesaRail script (queue, guards, red-green, publish, the agent's prompt, doctor, install) reads it
+through the same loader. Example, for a repo that already has its own labels and branches:
+
+```json
+{"agent": "ai-task", "in_progress": "ai-working", "type_prefix": "kind:",
+ "types": {"analysis": "research"}, "depends_on": "Blocked by",
+ "branch_prefix": "bot/issue-", "run_title": "Bot #"}
+```
+
+Keys and defaults: `agent`, `in_progress`, `blocked`, `paused`, `bug` (labels); `type_prefix`
+(`type:`), `area_prefix` (`area:`), `provider_prefix` (`provider:`); `types` (internal type →
+name after `type_prefix`; only the ones you rename); `depends_on`, `scenarios` (issue headings);
+`branch_prefix` (`agent/issue-`), `partial_prefix` (`agent-partial/issue-`);
+`cost_artifact_prefix` (`desarail-cost-`); `run_title` (`Agent #`); `oauth_provider` (`oauth`:
+the name of the built-in `CLAUDE_CODE_OAUTH_TOKEN` provider in `RAIL_PROVIDERS`, the provider
+label and `RAIL_QUOTA_THRESHOLD_<NAME>`).
+
+- An invalid value (bad JSON, a misspelled key, two labels equal, one branch prefix starting the
+  other...) stops the queue, the guards and the agent with an error. It never falls back to
+  the defaults: a queue looking for `agent` on issues labeled `ai-task` would dispatch nothing
+  and say nothing.
+- `run_title` is read by your agent wrapper's `run-name` too. Copy `run-name` from
+  `templates/workflows/agent.yml` (wrappers from v0.1.4 or older do not read it); `doctor.py`
+  flags a wrapper that does not.
+- `scripts/doctor.py` prints the effective vocabulary and where it comes from; `install.py`
+  creates the labels and the issue template in your words. Set the variable before running it.
+- Changing a word on a repo with work in flight: open issues, branches and PRs keep the old
+  names, and the queue stops seeing them. Change it with the queue paused and nothing in flight.
 
 **Secrets:** `RAIL_APP_PRIVATE_KEY` (the App's private key) **or** `AGENT_GH_TOKEN` (machine-user token; wins if set) — one of them is required; `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
 `RAIL_KEY_<NAME>`, `RAIL_SPEND_TOKEN`, `RAIL_NOTIFY_WEBHOOK` (optional URL; the queue POSTs JSON

@@ -66,9 +66,9 @@ def resolve(pr, issue_labels, files, bot, pushed=False):
     elif not guards.bot_involved(author, bot, pushed):
         out["reason"] = f"neither authored nor pushed by the bot (author {author})"
     elif guards.issue_of(branch) is None:
-        out["reason"] = f"branch {branch} is not agent/issue-N"
-    elif "bug" not in issue_labels:
-        out["reason"] = "the issue is not a `bug`"
+        out["reason"] = f"branch {branch} is not {guards.agent_queue.V.branch('N')}"
+    elif guards.agent_queue.V.bug not in issue_labels:
+        out["reason"] = f"the issue is not a `{guards.agent_queue.V.bug}`"
     else:
         out["applicable"] = True
         out["files"] = test_files(files)
@@ -212,7 +212,7 @@ def judge(resolve_ok, applicable, reason, has_command, files, red_result, green_
         return False, ("not verified: RAIL_TEST_COMMAND is not set, so red→green was not run."
                        " A human checks it before merging")
     if not files:
-        return False, "the PR of a `bug` adds or changes no test file: nothing reproduces the bug"
+        return False, f"the PR of a `{guards.agent_queue.V.bug}` adds or changes no test file: nothing reproduces the bug"
     try:
         codes = parse_codes(red_codes)
     except ValueError as e:

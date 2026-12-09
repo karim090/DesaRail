@@ -3,9 +3,10 @@
 # `workflow_run` of a workflow with exactly this name.
 name: Agent
 
-# The queue attributes every run to its issue by this title. An `@claude` comment keeps the
-# default title and is not attributed.
-run-name: "${{ inputs.issue && format('Agent #{0}', inputs.issue) || '' }}"
+# The queue attributes every run to its issue by this title: run_title of RAIL_VOCABULARY
+# (default "Agent #") + the issue number. An `@claude` comment keeps the default title and is
+# not attributed.
+run-name: "${{ inputs.issue && format('{0}{1}', fromJSON(vars.RAIL_VOCABULARY || '{}').run_title || 'Agent #', inputs.issue) || '' }}"
 
 on:
   workflow_dispatch:

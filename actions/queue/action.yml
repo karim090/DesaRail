@@ -28,8 +28,12 @@ runs:
   using: composite
   steps:
     # The tests run first on every pass: a queue whose rules broke does not get to act.
+    # With the default vocabulary: the tests' fixtures are written in it (CI also runs them with
+    # other vocabularies). The queue itself reads the repo's RAIL_VOCABULARY.
     - shell: bash
       run: python3 -I "${{ github.action_path }}/../../tests/test_queue.py"
+      env:
+        RAIL_VOCABULARY: ""
     - shell: bash
       run: python3 -I "${{ github.action_path }}/agent_queue.py" ${{ inputs.dry_run == 'true' && '--dry-run' || '' }}
       env:

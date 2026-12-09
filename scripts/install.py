@@ -9,7 +9,8 @@ What it does, each step only if not done yet (running it twice changes nothing):
 1. Copies templates/workflows/{agent,queue,guards}.yml to .github/workflows/ and the issue template
    to .github/ISSUE_TEMPLATE/agent.yml in your clone, pinning DesaRail to --ref. A file that
    exists with different content is left alone and reported. You commit and push them.
-2. Creates the labels the queue uses.
+2. Creates the labels the queue uses, named as RAIL_VOCABULARY says (set it BEFORE running this;
+   the issue template's "Scenarios" and "Depends on" titles follow it too).
 3. Sets the variables RAIL_ADMINS (default: you) and RAIL_BOT if given. Existing values are kept.
 4. Turns on "Allow auto-merge" (unless --no-automerge, which sets RAIL_AUTOMERGE=false).
 5. Once the workflows are on the default branch, creates the ruleset `desarail`: PRs required,
@@ -30,8 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, os.path.join(ROOT, "actions", "queue"))
 sys.path.insert(0, HERE)
-import agent_queue  # noqa: E402
 import doctor  # noqa: E402
+import vocabulary  # noqa: E402  (path set by doctor)
 
 FILES = {
     "templates/workflows/agent.yml": ".github/workflows/agent.yml",
@@ -39,13 +40,30 @@ FILES = {
     "templates/workflows/guards.yml": ".github/workflows/guards.yml",
     "templates/ISSUE_TEMPLATE/agent.yml": ".github/ISSUE_TEMPLATE/agent.yml",
 }
-LABELS = {
-    agent_queue.AGENT: ("0e8a16", "Queue this issue for the agent (only RAIL_ADMINS count)"),
-    agent_queue.IN_PROGRESS: ("fbca04", "The agent is working on it (set by the queue)"),
-    agent_queue.BLOCKED: ("d93f0b", "Needs a human; remove the label to retry"),
-    agent_queue.PAUSED: ("c5def5", "Skipped by the queue until removed"),
-    "bug": ("d73a4a", "Bug: the agent's PR must show its test failing first"),
-}
+def labels_for(v):
+    """{name: (color, description)} of the labels to create, in the repo's vocabulary. Pure."""
+    return {
+        v.agent: ("0e8a16", "Queue this issue for the agent (only RAIL_ADMINS count)"),
+        v.in_progress: ("fbca04", "The agent is working on it (set by the queue)"),
+        v.blocked: ("d93f0b", "Needs a human; remove the label to retry"),
+        v.paused: ("c5def5", "Skipped by the queue until removed"),
+        v.bug: ("d73a4a", "Bug: the agent's PR must show its test failing first"),
+    }
+
+
+def render(src, text, v):
+    """The issue template in the repo's vocabulary: its section titles are what the queue looks
+    for ("Scenarios", "Depends on") and its description names the queue label. Pure."""
+    if not src.endswith("ISSUE_TEMPLATE/agent.yml"):
+        return text
+    d = vocabulary.DEFAULT  # the template is written in the default words
+    for old, new in ((f"      label: {d.scenarios}\n", f"      label: {v.scenarios}\n"),
+                     (f"      label: {d.depends_on}\n", f"      label: {v.depends_on}\n"),
+                     (f"(label `{d.agent}`,", f"(label `{v.agent}`,")):
+        if text.count(old) != 1:
+            raise ValueError(f"{src}: expected exactly one {old.strip()!r} to translate")
+        text = text.replace(old, new)
+    return text
 REQUIRED_CHECKS = ("guards / guards", "guards / red-green")
 RULESET = "desarail"
 ADMIN_ROLE = 5  # repository role id of "admin" in the rulesets API
@@ -130,12 +148,12 @@ class Gh:
         return ok, (r.stderr or r.stdout or "").strip()
 
 
-def install(repo, gh, clone, ref, admins, bot, automerge):
-    """Returns (warnings, guards.yml is on the default branch). Idempotent."""
+def install(repo, gh, clone, ref, admins, bot, automerge, v):
+    """Returns (warnings, guards.yml is on the default branch). Idempotent. `v`: the vocabulary."""
     warnings = []
     print("1. workflow files")
     for src, dst in FILES.items():
-        want = pin(open(os.path.join(ROOT, src)).read(), ref)
+        want = render(src, pin(open(os.path.join(ROOT, src)).read(), ref), v)
         path = os.path.join(clone, dst)
         if os.path.exists(path):
             if open(path).read() == want:
@@ -154,7 +172,7 @@ def install(repo, gh, clone, ref, admins, bot, automerge):
 
     print("2. labels")
     existing = {l.get("name") for l in (gh.read("api", f"repos/{repo}/labels?per_page=100") or [])}
-    for name, (color, desc) in LABELS.items():
+    for name, (color, desc) in labels_for(v).items():
         if name in existing:
             print(f"  ok      {name}")
         else:
@@ -223,7 +241,14 @@ def main(argv=None, run=subprocess.run):
     admins = a.admins or ((gh.read("api", "user") or {}).get("login") or "")
     clone = os.getcwd()
     print(f"DesaRail install into {repo}{' (dry run)' if a.dry_run else ''}")
-    warnings, on_branch = install(repo, gh, clone, a.ref, admins, a.bot, not a.no_automerge)
+    listing = gh.read("api", f"repos/{repo}/actions/variables?per_page=30")
+    values = ({x.get("name"): x.get("value") for x in listing.get("variables", [])}
+              if isinstance(listing, dict) else {})
+    v, source, error = doctor.effective_vocabulary(repo, lambda path: gh.read("api", path), values)
+    if error:
+        sys.exit(f"{source}: {error}")
+    print(f"vocabulary: {source}")
+    warnings, on_branch = install(repo, gh, clone, a.ref, admins, a.bot, not a.no_automerge, v)
     for w in warnings:
         print(f"::warning:: {w}")
     rows = doctor.diagnose(repo, lambda path: gh.read("api", path))

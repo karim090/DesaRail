@@ -21,6 +21,11 @@ on:
         type: number
         default: 0
 
+# Every DesaRail script reads its words (labels, branch names...) from RAIL_VOCABULARY through
+# one loader (actions/vocabulary). Unset = the defaults.
+env:
+  RAIL_VOCABULARY: ${{ vars.RAIL_VOCABULARY }}
+
 jobs:
   # First, on a GitHub-hosted runner: refuse a self-hosted RAIL_RUNS_ON on a public repository
   # (anyone's PR could run code on your machines). Every other job runs on the label it outputs.

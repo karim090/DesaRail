@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I runs leave it out
+from words import V, tr  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions", "publish"))
 import publish  # noqa: E402
 
@@ -130,7 +132,7 @@ class CommentModeBody(unittest.TestCase):
             os.chdir(cwd)
 
     def test_agent_pr_gets_the_new_body(self):
-        (body,) = self.edits("agent/issue-7", "## What changes\nnow with median")
+        (body,) = self.edits(tr("agent/issue-7"), "## What changes\nnow with median")
         self.assertIn("now with median", body)
         self.assertTrue(body.startswith("Closes #7"))
 
@@ -138,7 +140,7 @@ class CommentModeBody(unittest.TestCase):
         self.assertEqual(self.edits("docs/x", "## What changes\nmine"), [])
 
     def test_no_file_leaves_the_old_body(self):
-        self.assertEqual(self.edits("agent/issue-7", None), [])
+        self.assertEqual(self.edits(tr("agent/issue-7"), None), [])
 
 
 class Wiring(unittest.TestCase):

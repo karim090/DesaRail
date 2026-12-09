@@ -5,6 +5,11 @@ breaks the other side.
 
 ## Names
 
+The values below are the defaults. `RAIL_VOCABULARY` (docs/setup.md, section 7) changes the
+labels, the task type names, the `Depends on` and `Scenarios` titles, both branch prefixes, the
+run title, the unmetered provider's name and the spend artifact prefix, all through one loader
+(`actions/vocabulary`), so both sides always read the same names.
+
 | Thing | Value |
 |---|---|
 | Agent workflow (wrapper) | `name: Agent`, `run-name: Agent #N` — the queue attributes runs to issues by this title |

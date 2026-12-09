@@ -15,6 +15,8 @@ from io import StringIO
 from types import SimpleNamespace
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I runs leave it out
+from words import V, tr  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, os.path.join(ROOT, "actions", "queue"))
 import agent_queue  # noqa: E402
@@ -22,6 +24,9 @@ import doctor  # noqa: E402
 import install  # noqa: E402
 
 REPO = "o/r"
+# The repo under test carries the vocabulary of the run (tests/words.py): doctor and install read
+# it from the repository variable, like the workflows do.
+VOCAB_VAR = {"RAIL_VOCABULARY": os.environ["RAIL_VOCABULARY"]} if os.environ.get("RAIL_VOCABULARY") else {}
 GOOD_RULES = [{"type": "required_status_checks", "ruleset_id": 1,
                "parameters": {"required_status_checks": [{"context": "guards / guards"}]}}]
 
@@ -87,8 +92,8 @@ class Install(unittest.TestCase):
 
     def test_reports_what_it_changed(self):
         # Run for real on someone's repo, the admin must see every change it made, not only plans.
-        _, out = run_install(FakeGh(), "--bot", "x[bot]")
-        self.assertIn("done: gh label create agent", out)
+        _, out = run_install(FakeGh(variables=VOCAB_VAR), "--bot", "x[bot]")
+        self.assertIn(f"done: gh label create {V.agent}", out)
         self.assertIn("done: gh variable set RAIL_BOT", out)
 
     def test_manual_steps_skip_what_is_already_done(self):
@@ -103,7 +108,7 @@ class Install(unittest.TestCase):
         self.assertIn("Commit and push", unread)
 
     def test_second_run_changes_nothing(self):
-        fake = FakeGh(labels=install.LABELS, variables={"RAIL_ADMINS": "owner", "RAIL_BOT": "x[bot]"},
+        fake = FakeGh(labels=install.labels_for(V), variables={"RAIL_ADMINS": "owner", "RAIL_BOT": "x[bot]", **VOCAB_VAR},
                       rulesets=[{"name": install.RULESET}], workflows_on_main=True, auto_merge=True)
         clone, _ = run_install(fake, "--ref", "a" * 40)
         before = {p: open(os.path.join(clone, p)).read() for p in install.FILES.values()}
@@ -171,10 +176,11 @@ class Doctor(unittest.TestCase):
     def get_for(self, **state):
         base = {
             f"repos/{REPO}": {"default_branch": "main", "allow_auto_merge": True, "private": True},
-            f"repos/{REPO}/labels?per_page=100": [{"name": n} for n in doctor.LABELS],
+            f"repos/{REPO}/labels?per_page=100": [{"name": n} for n in doctor.labels_of(V)],
             f"repos/{REPO}/actions/variables?per_page=30": {"variables": [
                 {"name": "RAIL_ADMINS", "value": "owner"}, {"name": "RAIL_BOT", "value": "x[bot]"},
-                {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}]},
+                {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"},
+                *({"name": k, "value": x} for k, x in VOCAB_VAR.items())]},
             f"repos/{REPO}/actions/secrets?per_page=100": {"secrets": [
                 {"name": "RAIL_APP_PRIVATE_KEY"}, {"name": "ANTHROPIC_API_KEY"}]},
             f"repos/{REPO}/rules/branches/main": GOOD_RULES,
@@ -229,7 +235,8 @@ class Doctor(unittest.TestCase):
             f"repos/{REPO}/rules/branches/main": [],
             f"repos/{REPO}/actions/variables?per_page=30": {"variables": [
                 {"name": "RAIL_ADMINS", "value": "owner"}, {"name": "RAIL_BOT", "value": "x[bot]"},
-                {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}, {"name": "RAIL_AUTOMERGE", "value": "false"}]}})
+                {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}, {"name": "RAIL_AUTOMERGE", "value": "false"},
+                *({"name": k, "value": x} for k, x in VOCAB_VAR.items())]}})
         self.assertEqual(self.statuses(get)["ruleset"], doctor.INFO)
         with redirect_stdout(StringIO()):
             self.assertEqual(doctor.main([REPO], get), 0)
