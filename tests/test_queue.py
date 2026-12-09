@@ -28,6 +28,21 @@ GOOD_RULES = [{"type": "required_status_checks", "ruleset_id": 1, "parameters": 
     "required_status_checks": [{"context": "guards / guards"}]}}]
 
 
+def lock_files(present):
+    """gh_get for the lock files: `present` = names in .github/desarail/ of o/r, None = the
+    API fails."""
+    def get(path):
+        if present is None:
+            return None
+        if path == "repos/o/r/contents/.github":
+            return [{"name": "workflows", "type": "dir"}] + (
+                [{"name": "desarail", "type": "dir"}] if present else [])
+        if path == "repos/o/r/contents/.github/desarail":
+            return [{"name": x, "type": "file"} for x in present]
+        return None
+    return get
+
+
 def issue(n, body="", labels=(tr("agent"),), labeler=ADMIN):
     return {"number": n, "body": body, "labels": list(labels), "labeler": labeler}
 
@@ -827,7 +842,7 @@ class Preflight(unittest.TestCase):
         self.assertIn("RAIL_BOT", q.preflight(GOOD_RULES, [], False))
         self.assertIsNone(q.preflight(GOOD_RULES, [], None))
 
-    def run_main(self, env, rules):
+    def run_main(self, env, rules, locks=()):
         calls = []
 
         def gh(*args, check=True):
@@ -839,6 +854,7 @@ class Preflight(unittest.TestCase):
                 unittest.mock.patch.object(q, "notify"), \
                 unittest.mock.patch.object(q, "previous_pause", lambda r, w: False), \
                 unittest.mock.patch.object(q, "read_preflight", lambda r, b: (rules, [], 42)), \
+                unittest.mock.patch.object(q, "gh_get", lock_files(locks)), \
                 unittest.mock.patch.dict(os.environ, {**base, **env}, clear=True), \
                 unittest.mock.patch.object(sys, "argv", ["agent_queue.py"]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
@@ -869,14 +885,22 @@ class Preflight(unittest.TestCase):
         self.assertNotIn("preflight refused", out)
         self.assertIn("SUMMARY busy=False", out)
 
+    def test_no_automerge_file_skips_the_preflight_like_the_variable(self):
+        # A repo without rulesets (private on Free) that relies on the file instead of
+        # RAIL_AUTOMERGE=false must not be stopped by a check that only protects auto-merge.
+        out, _ = self.run_main({}, None, locks=("no-automerge",))
+        self.assertNotIn("preflight refused", out)
+        self.assertIn("SUMMARY busy=False", out)
+
 
 def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments=None,
              env=None, artifacts=None, logs=None, dry=False, steps=None, deps=None, partials=(),
-             labeler=ADMIN):
+             labeler=ADMIN, locks=()):
     """Runs main() against a simulated API; returns (output, gh calls).
 
     prs: [(pr_number, issue)]; pr_state/checks: by PR number; steps: by run id;
-    deps: what `repos/…/issues/N` returns for each `Depends on #N`."""
+    deps: what `repos/…/issues/N` returns for each `Depends on #N`; locks: files present in
+    .github/desarail/ on the default branch, or None = the listing cannot be read."""
     calls = []
     pr_state, checks, comments = pr_state or {}, checks or {}, comments or {}
     steps = steps or {}
@@ -897,7 +921,8 @@ def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments
         if m:
             return [{"jobs": [{"steps": steps.get(int(m.group(1)), [])}]}]
         if "/pulls?" in path:
-            return [[{"number": n, "head": {"ref": tr(f"agent/issue-{i}")}} for n, i in prs]]
+            return [[{"number": n, "head": {"ref": tr(f"agent/issue-{i}")}, "auto_merge": pr_json(n)["auto_merge"]}
+                     for n, i in prs]]
         if "/issues?" in path:
             return [issues]
         if "check-runs" in path:
@@ -938,6 +963,7 @@ def run_main(test, issues, prs=(), runs=(), pr_state=None, checks=None, comments
             unittest.mock.patch.object(q, "artifact_of", lambda r, i: (artifacts or {}).get(i)), \
             unittest.mock.patch.object(q, "previous_pause", lambda r, w: calls.append(("pause", w)) and False), \
             unittest.mock.patch.object(q, "read_preflight", lambda r, b: (GOOD_RULES, [], 42)), \
+            unittest.mock.patch.object(q, "gh_get", lock_files(locks)), \
             unittest.mock.patch.object(q, "has_guards", lambda c: True), \
             unittest.mock.patch.dict(os.environ, full_env, clear=True), \
             unittest.mock.patch.object(sys, "argv", ["agent_queue.py"] + (["--dry-run"] if dry else [])), \
@@ -1452,6 +1478,45 @@ class ParallelByIssue(unittest.TestCase):
         out, calls = run_main(self, [open_issue(259, tr("agent"), body=body)], deps=deps)
         self.assertIn("decision=no candidates", out)
         self.assertEqual(dispatches(calls), [])
+
+
+class LockFiles(unittest.TestCase):
+    """A variable can be missing or misspelled (RAIL_AUTOMERGE=flase merges everything). A file
+    on the default branch, which only a reviewed PR adds or removes (the guards reject agent PRs
+    touching .github/), turns auto-merge and rescues off whatever the variables say."""
+
+    def test_only_a_listing_without_the_file_means_off(self):
+        self.assertEqual(q.read_locks("o/r", lock_files(())), {"no-automerge": "off", "no-rescue": "off"})
+        self.assertEqual(q.read_locks("o/r", lock_files(("no-rescue",))),
+                         {"no-automerge": "off", "no-rescue": "on"})
+        # An API failure is not "no file": fail closed.
+        self.assertEqual(set(q.read_locks("o/r", lock_files(None)).values()), {"unreadable"})
+        dir_unreadable = lambda path: [{"name": "desarail", "type": "dir"}] if path.endswith(".github") else None  # noqa: E731
+        self.assertEqual(set(q.read_locks("o/r", dir_unreadable).values()), {"unreadable"})
+        self.assertTrue(q.locked({"no-automerge": "unreadable"}, "no-automerge"))
+
+    def test_green_pr_without_auto_merge_waits_for_a_human(self):
+        # Without the file this PR is "stuck: the agent did not enable auto-merge" and blocked.
+        out, calls = run_main(self, [open_issue(186, tr("agent"), tr("in-progress"))], prs=[(300, 186)],
+                              pr_state={300: {"auto_merge": None}}, locks=("no-automerge",))
+        self.assertNotIn("stuck", out)
+        self.assertEqual(comments_on(calls, 186), [])
+
+    def test_auto_merge_already_on_is_disabled(self):
+        # Enabled before the file was added (or by hand): the file means no PR merges on its own.
+        disable = ("pr", "merge", "300", "-R", "o/r", "--disable-auto")
+        _, calls = run_main(self, [open_issue(186, tr("agent"), tr("in-progress"))], prs=[(300, 186)],
+                            locks=("no-automerge",))
+        self.assertIn(disable, calls)
+        _, calls = run_main(self, [open_issue(186, tr("agent"), tr("in-progress"))], prs=[(300, 186)])
+        self.assertNotIn(disable, calls)
+
+    def test_no_rescue_file_blocks_instead_of_rescuing(self):
+        for locks in (("no-rescue",), None):  # None: unreadable counts as present
+            out, calls = run_main(self, [open_issue(186, tr("agent"), tr("in-progress"))], prs=[(300, 186)],
+                                  pr_state={300: {"mergeable_state": "dirty"}}, locks=locks)
+            self.assertEqual(dispatches(calls), [], locks)
+            self.assertIn("PR #300 stuck (conflict with main) => blocked", out)
 
 
 class Wiring(unittest.TestCase):

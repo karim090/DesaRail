@@ -185,6 +185,8 @@ class Doctor(unittest.TestCase):
                 {"name": "RAIL_APP_PRIVATE_KEY"}, {"name": "ANTHROPIC_API_KEY"}]},
             f"repos/{REPO}/rules/branches/main": GOOD_RULES,
             f"repos/{REPO}/rulesets/1": {"name": "desarail", "bypass_actors": []},
+            # .github/ without desarail/: no lock files, the variables decide.
+            f"repos/{REPO}/contents/.github?ref=main": [{"name": "workflows", "type": "dir"}],
             "users/x[bot]": {"id": 41},
             "apps/x": {"id": 900},
         }
@@ -203,6 +205,25 @@ class Doctor(unittest.TestCase):
 
     def statuses(self, get):
         return {item: status for status, item, _ in doctor.diagnose(REPO, get)}
+
+    def test_no_automerge_file_is_shown_and_makes_auto_merge_safe(self):
+        # A private repo on Free (no rules) with the file and no RAIL_AUTOMERGE: a human merges,
+        # so doctor must neither demand rulesets nor "Allow auto-merge".
+        get = self.get_for(**{
+            f"repos/{REPO}": {"default_branch": "main", "allow_auto_merge": False, "private": True},
+            f"repos/{REPO}/rules/branches/main": [],
+            f"repos/{REPO}/contents/.github?ref=main": [{"name": "desarail", "type": "dir"}],
+            f"repos/{REPO}/contents/.github/desarail?ref=main": [{"name": "no-automerge", "type": "file"}]})
+        rows = {item: (status, hint) for status, item, hint in doctor.diagnose(REPO, get)}
+        self.assertIn("present", rows["lock .github/desarail/no-automerge"][1])
+        self.assertIn("absent", rows["lock .github/desarail/no-rescue"][1])
+        self.assertEqual(rows["auto-merge safety"][0], doctor.OK)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(doctor.main([REPO], get), 0)
+
+    def test_unreadable_lock_is_unverified(self):
+        s = self.statuses(self.get_for(**{f"repos/{REPO}/contents/.github?ref=main": None}))
+        self.assertEqual(s["lock .github/desarail/no-automerge"], doctor.UNVERIFIED)
 
     def test_complete_setup_is_all_ok(self):
         self.assertEqual(set(self.statuses(self.get_for()).values()), {doctor.OK})

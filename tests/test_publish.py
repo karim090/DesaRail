@@ -61,12 +61,20 @@ class Body(unittest.TestCase):
 class Main(unittest.TestCase):
     """Fake git/gh: every push carries the token given to THIS step, never another one."""
 
-    def fake(self, has_branch=True, ahead="2", prs="[]"):
+    def fake(self, has_branch=True, ahead="2", prs="[]", locks=()):
+        """locks: files in .github/desarail/ on the default branch; None = the API fails."""
         calls = []
 
         def run(args, check=True, env=None):
             calls.append(args)
             out = ""
+            if args[:2] == ["gh", "api"]:
+                listing = {"repos/o/r/contents/.github": [{"name": "workflows", "type": "dir"}] + (
+                               [{"name": "desarail", "type": "dir"}] if locks else []),
+                           "repos/o/r/contents/.github/desarail": [{"name": x} for x in locks or ()]}
+                if locks is None or args[2] not in listing:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
+                return SimpleNamespace(returncode=0, stdout=json.dumps(listing[args[2]]), stderr="")
             if args[:2] == ["git", "rev-parse"]:
                 return SimpleNamespace(returncode=0 if has_branch else 1, stdout="", stderr="")
             if "rev-list" in args:
@@ -93,6 +101,16 @@ class Main(unittest.TestCase):
             headers = [c[i + 1] for i, a in enumerate(c) if a == "-c"]
             self.assertEqual(headers[0], "http.https://github.com/.extraheader=")
             self.assertIn(publish.git_auth("fresh-token")[3], headers)
+
+    def test_no_automerge_file_wins_over_the_variable(self):
+        # RAIL_AUTOMERGE unset (or misspelled) would enable auto-merge; the file on the default
+        # branch says a human merges, and the reviewer is called instead. Unreadable = present.
+        for locks, auto in (((), True), (("no-automerge",), False), (None, False)):
+            run, calls = self.fake(locks=locks)
+            self.assertEqual(publish.main(self.env(RAIL_REVIEWER="rev"), run), 0)
+            merged = [c for c in calls if c[:3] == ["gh", "pr", "merge"]]
+            mentioned = [c for c in calls if c[:3] == ["gh", "pr", "comment"]]
+            self.assertEqual((bool(merged), bool(mentioned)), (auto, not auto), locks)
 
     def test_empty_token_refuses_to_run(self):
         run, calls = self.fake()
