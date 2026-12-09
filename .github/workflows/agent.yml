@@ -186,6 +186,11 @@ jobs:
           # The queue dispatches with GITHUB_TOKEN, so the actor is github-actions[bot], which
           # the action rejects by default. Who really asked is checked by the queue.
           allowed_bots: github-actions
+          # The action denies test runners, interpreters and shells on PRs whose author is a bot
+          # or lacks write access. Lifted ONLY when the PR's author is RAIL_BOT (`@claude` on the
+          # agent's own PR, whose code the agent wrote): it can then run the tests. Any other PR,
+          # or RAIL_BOT unset, keeps the restriction (SECURITY.md).
+          restrict_untrusted_prs: ${{ vars.RAIL_BOT != '' && github.event.issue.user.login == vars.RAIL_BOT && 'false' || 'true' }}
           # The agent identity (App or bot), never a human admin; without the Workflows
           # permission it cannot push .github/workflows/.
           github_token: ${{ steps.agent_token.outputs.token }}

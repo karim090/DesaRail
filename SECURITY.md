@@ -58,6 +58,17 @@ control closes and, as importantly, what stays open. Read it before enabling aut
   your network, at the same trust level as the agent. Never point it at a privileged runner
   (docker-in-docker, host mounts), never at a non-ephemeral runner that keeps state between jobs,
   and keep those runners off networks they do not need.
+- **Test runners in `@claude` runs on the agent's PRs.** claude-code-action denies commands that
+  run checkout code (interpreters, test runners, package managers, shells) on any PR whose author
+  is a bot or lacks write access (`restrict_untrusted_prs`). DesaRail lifts that only when the
+  PR's author is `RAIL_BOT`, so `@claude` can run the tests on the agent's own PR; for every other
+  PR (other Apps such as dependabot, other bots, authors without write access) and whenever
+  `RAIL_BOT` is unset, the restriction stays on. This assumes that only accounts with write access
+  and the agent's App can push to `agent/*` branches, as on any branch of a repo without
+  forks in play (fork PRs are skipped). Code there was written by the agent, which already runs
+  commands with the same tokens when the queue dispatches it, or by someone with write access.
+  If others can push to those branches (a broad collaborator list, a second App with
+  `contents: write`), treat their code as untrusted and do not use `@claude` on those PRs.
 - **Prompt injection through issues and comments.** In a repo where strangers can open issues or
   comment, the queue ignores them as triggers (only `RAIL_ADMINS` can add `agent` or comment
   `@claude`), but once a task runs the agent reads the issue and its comments, and any file or page
