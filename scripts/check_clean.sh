@@ -4,8 +4,9 @@
 #     the owner handle anywhere but in this repo's own path, and gitleaks over history + tree.
 #  2. Private (maintainers, before every push): extended regexes, one per line, read from the
 #     file in $CHECK_CLEAN_PRIVATE. That file lives OUTSIDE the repo on purpose: a public list of
-#     forbidden names is itself a leak. Optional tab + path glob after a pattern = file allowed
-#     to contain it. The private layer also scans this script, so the list can't creep back in.
+#     forbidden names is itself a leak. Optional tab + comma-separated path globs after a pattern
+#     = files allowed to contain it (`LICENSE,README.md`). The private layer also scans this
+#     script, so the list can't creep back in.
 #
 # Usage: scripts/check_clean.sh
 #        CHECK_CLEAN_PRIVATE=/path/patterns.txt scripts/check_clean.sh --require-private
@@ -32,14 +33,18 @@ report() {  # $1 = label, $2 = grep hits (not a pipe: a subshell would lose fail
   fi
 }
 
-drop_allowed() {  # $1 = path glob, $2 = grep hits; prints the hits whose file doesn't match
-  local h
+drop_allowed() {  # $1 = comma-separated path globs, $2 = grep hits; prints the hits whose file
+  # matches none of them. Split here: a `|` inside a variable is not an alternative in `case`.
+  local h g keep
+  local -a globs
+  IFS=',' read -r -a globs <<< "$1"
   while IFS= read -r h; do
-    # shellcheck disable=SC2254
-    case "${h%%:*}" in
-      $1) ;;
-      *) echo "$h" ;;
-    esac
+    keep=1
+    for g in "${globs[@]}"; do
+      # shellcheck disable=SC2254
+      case "${h%%:*}" in $g) keep=0; break ;; esac
+    done
+    if [ "$keep" = 1 ]; then echo "$h"; fi
   done <<< "$2"
 }
 
