@@ -6,7 +6,9 @@ installation token lives one hour and the agent run can last longer: a run that 
 minute 70 with the token it started with finished the work and lost it ("Bad credentials" on
 an ephemeral runner). So the agent only commits; this step pushes with a fresh token.
 
-Usage: publish.py   (env: GH_TOKEN, REPO, ISSUE, TYPE, BASE, RAIL_AUTOMERGE, RAIL_REVIEWER)
+Usage: publish.py        (env: GH_TOKEN, REPO, ISSUE, TYPE, BASE, RAIL_AUTOMERGE, RAIL_REVIEWER)
+       publish.py body   (env: GH_TOKEN, REPO, PR) after an `@claude` run on an agent PR: the
+                         agent pushed itself, so only the PR body is replaced with its file.
 
 - Branch: only `agent/issue-N`. Missing or with no commits over origin/BASE = nothing to publish
   (the queue sees "no PR" and blocks the issue, which is the signal a human needs).
@@ -41,6 +43,35 @@ def body_for(issue, written):
     if not re.search(rf"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s+#{issue}\b", body):
         body = f"Closes #{issue}\n\n{body}"
     return body
+
+
+def body_update(head_ref, written):
+    """New body after an `@claude` run, or None to leave it. Pure.
+
+    Only on `agent/issue-N` PRs (a human's PR keeps the body they wrote) and only if the agent
+    wrote the file: without it, the old body may be stale but a stub would be worse.
+    """
+    m = re.fullmatch(r"agent/issue-(\d+)", head_ref or "")
+    if not m or not (written or "").strip():
+        return None
+    return body_for(m.group(1), written)
+
+
+def update_body(env, runner):
+    repo, number = env["REPO"], env["PR"]
+    head = json.loads(runner(["gh", "pr", "view", number, "-R", repo, "--json", "headRefName"]).stdout)["headRefName"]
+    written = open(BODY_FILE).read() if os.path.exists(BODY_FILE) else ""
+    body = body_update(head, written)
+    if body is None:
+        print(f"::notice::PR body left as is (branch {head}, {BODY_FILE} "
+              f"{'written' if written.strip() else 'not written'}; only agent/issue-N PRs with it change)")
+        return 0
+    path = os.path.join(env.get("RUNNER_TEMP", "."), "desarail-pr-body.md")
+    with open(path, "w") as f:
+        f.write(body)
+    runner(["gh", "pr", "edit", number, "-R", repo, "--body-file", path])
+    print(f"PR #{number}: body replaced with {BODY_FILE}")
+    return 0
 
 
 def plan(issue, task_type, base, has_branch, ahead, open_pr, automerge, reviewer):
@@ -84,7 +115,9 @@ def git_auth(token):
             "-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"]
 
 
-def main(env=os.environ, runner=run):
+def main(env=os.environ, runner=run, argv=()):
+    if list(argv) == ["body"]:
+        return update_body(env, runner)
     issue, repo = env["ISSUE"], env["REPO"]
     task_type, base = env.get("TYPE") or "feature", env.get("BASE") or "main"
     token = env.get("GH_TOKEN") or ""
@@ -136,4 +169,4 @@ def main(env=os.environ, runner=run):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(argv=sys.argv[1:]))

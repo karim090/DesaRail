@@ -36,8 +36,8 @@ def f(name, status="modified", deletions=0, additions=1, patch=None, **kw):
     return out
 
 
-def decide(p, files=(), labels=(), env=ENV, pushed=False):
-    return guards.decide(p, list(files), set(labels), env, PATTERNS, pushed)
+def decide(p, files=(), env=ENV, pushed=False):
+    return guards.decide(p, list(files), env, PATTERNS, pushed)
 
 
 class WhoIsJudged(unittest.TestCase):
@@ -91,10 +91,6 @@ class Body(unittest.TestCase):
         faults = decide(pr(body=BODY_OK.split("## What I did NOT do")[0]))
         self.assertTrue(any("What I did NOT do" in x for x in faults), faults)
 
-    def test_bug_requires_red_green_with_sha(self):
-        self.assertTrue(decide(pr(), labels=["bug"]))
-        body = BODY_OK + "\nRED at 1a2b3c4d: failed.\nGREEN: passed.\n"
-        self.assertEqual(decide(pr(body=body), labels=["bug"]), [])
 
 
 class Tests(unittest.TestCase):
@@ -252,6 +248,13 @@ class Main(unittest.TestCase):
         calls, gh = self.fake(pr())
         self.assertEqual(self.run_main(gh)[0], 0)
         self.assertEqual(self.comments(calls), [])
+
+    def test_bug_body_needs_no_red_green_text(self):
+        # The evidence is measured and posted by red-green; asking the agent to copy it into the
+        # body only rewarded writing the right words. So the issue's labels are not even read.
+        calls, gh = self.fake(pr(), labels=["bug"])
+        self.assertEqual(self.run_main(gh)[0], 0)
+        self.assertFalse([c for c in calls if c[-1].endswith("/issues/7")])
 
     def test_fails_and_comments_once_per_reason_set(self):
         body = BODY_OK.split("## What I did NOT do")[0]

@@ -173,46 +173,23 @@ BLOCK_OK = ("## What changes\nThe queue notifies.\n\n## Out of scope\nNothing.\n
 
 class PrBody(unittest.TestCase):
     def test_complete(self):
-        self.assertEqual(q.pr_body_missing(BLOCK_OK, False), [])
+        self.assertEqual(q.pr_body_missing(BLOCK_OK), [])
 
     def test_missing_what_i_did_not_do(self):
         # The silent case: the agent narrows the scope and does not say so.
         body = "## What changes\nx\n\n## Out of scope\ny\n\nCloses #1"
-        self.assertEqual(q.pr_body_missing(body, False), ['heading "What I did NOT do"'])
+        self.assertEqual(q.pr_body_missing(body), ['heading "What I did NOT do"'])
 
     def test_empty_heading_does_not_count(self):
         body = BLOCK_OK.replace("Size: no limit.", "")
-        self.assertEqual(q.pr_body_missing(body, False), ['content under "What I did NOT do"'])
+        self.assertEqual(q.pr_body_missing(body), ['content under "What I did NOT do"'])
 
     def test_bold_counts(self):
         body = "**What changes**\nx\n**Out of scope**\ny\n**What I did NOT do**\nz"
-        self.assertEqual(q.pr_body_missing(body, False), [])
+        self.assertEqual(q.pr_body_missing(body), [])
 
     def test_empty_body(self):
-        self.assertEqual(len(q.pr_body_missing(None, False)), 3)
-
-    def test_bug_without_red_nor_sha(self):
-        self.assertEqual(len(q.pr_body_missing(BLOCK_OK, True)), 3)
-
-    def test_bug_with_red_sha_and_green(self):
-        body = BLOCK_OK + "\n## Test\nRED (sha 3fa9c1d): FAILED\nGREEN after: ok\n"
-        self.assertEqual(q.pr_body_missing(body, True), [])
-
-    def test_all_digit_sha_after_commit_counts(self):
-        # A real agent PR cited "commit 6900525": a sha prefix with no a-f letter must still count.
-        body = BLOCK_OK + "\n## RED (test commit 6900525, before the fix)\nFAILED\n## GREEN\nOK\n"
-        self.assertEqual(q.pr_body_missing(body, True), [])
-
-    def test_plain_number_is_not_a_sha(self):
-        # Without "commit"/"sha" before it, an all-digit number (a count, a run id) is not a sha.
-        body = BLOCK_OK + "\nRED: Ran 1234567 tests, FAILED\nGREEN: OK\n"
-        self.assertEqual(q.pr_body_missing(body, True), ["sha the red test ran against"])
-
-    def test_red_inside_another_word_does_not_count(self):
-        # In English "red" hides in "covered", "required"...: a substring check is toothless.
-        body = BLOCK_OK + "\nCovered and required, sha 3fa9c1d, evergreen\n"
-        self.assertEqual(q.pr_body_missing(body, True),
-                         ["RED test output (before the fix)", "GREEN test output (after the fix)"])
+        self.assertEqual(len(q.pr_body_missing(None)), 3)
 
 
 class HasGuards(unittest.TestCase):
@@ -877,8 +854,12 @@ class Preflight(unittest.TestCase):
         self.assertIn("bypass actor", q.preflight(GOOD_RULES, [rs], 42, 900))
         self.assertIsNone(q.preflight(GOOD_RULES, [rs], 42, 901))
 
-    def test_unreadable_app_refuses(self):
-        self.assertIn("GitHub App", q.preflight(GOOD_RULES, [], 42, False))
+    def test_unreadable_app_refuses_only_if_an_app_could_bypass(self):
+        # A private App is 404 on apps/{slug}: refusing always would stop every queue using one.
+        self.assertIsNone(q.preflight(GOOD_RULES, [{"bypass_actors": [
+            {"actor_type": "RepositoryRole", "actor_id": 5}]}], 42, False))
+        rs = {"bypass_actors": [{"actor_type": "Integration", "actor_id": 900}]}
+        self.assertIn("GitHub App", q.preflight(GOOD_RULES, [rs], 42, False))
 
     def test_human_merge_skips_the_preflight(self):
         out, _ = self.run_main({"RAIL_AUTOMERGE": "false"}, None)

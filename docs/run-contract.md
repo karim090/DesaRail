@@ -58,8 +58,13 @@ is ignored. A dependency must be an issue closed as **completed**; a PR number t
 (and why)
 ```
 
-On `bug` issues, also the RED output of the new test with the commit sha it ran against, and the
-GREEN output after the fix. The `guards / guards` check enforces this; `guards / red-green` re-does it for real.
+`guards / guards` enforces the three headings. A `bug`'s evidence is not asked of the body:
+`guards / red-green` runs the new test on the base sha and on the PR head, and posts the base sha
+and the end of both outputs as one PR comment, edited in place on every run.
+
+After an `@claude` comment on an `agent/issue-N` PR, the agent pushes its own commits and rewrites
+`.desarail-pr.md`; a step then replaces the PR body with it (with a new token). On any other
+branch, or if the agent wrote no file, the body is left as is.
 
 ## When a run is cut
 

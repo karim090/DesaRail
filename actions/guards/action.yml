@@ -8,7 +8,7 @@ inputs:
     description: "guards | resolve | run | verdict"
     required: true
   github_token:
-    description: Token of the calling repo (reads the PR and the issue, comments). Only for guards and resolve.
+    description: Token of the calling repo (reads the PR and the issue, comments). Only for guards and resolve; verdict takes GH_TOKEN from the job env.
     default: ""
   repo:
     description: owner/repo of the PR

@@ -135,12 +135,16 @@ def diagnose(repo, get):
     if automerge.strip().lower() == "false":
         out.append((OK, "auto-merge safety", "RAIL_AUTOMERGE=false: a human merges every PR"))
         why = agent_queue.preflight(*agent_queue.read_preflight(repo, bot, get))
-        if why:
+        if why and why.startswith(agent_queue.NOT_REQUIRED):
             # Not an error with auto-merge off, but the reviewer should know the guards only warn.
             later = ("create the ruleset after `guards` has run once on a PR (scripts/install.py does it)")
             out.append((INFO, "ruleset", f"{why}: the guards report on each PR but block nothing. " + (
                 "Private repos on GitHub Free have no rulesets; on a plan that has them, " + later
                 if info.get("private") else "Public repo: " + later)))
+        elif why:
+            # `guards` is required; what failed is the check that the agent cannot bypass it.
+            out.append((INFO, "ruleset", f"`guards` is required, but the bypass check failed: {why}. "
+                        "Auto-merge is off, so a human still merges every PR."))
     else:
         if not info.get("allow_auto_merge"):
             out.append((MISSING, "repo setting 'Allow auto-merge'", "Settings → General → Allow auto-merge"))

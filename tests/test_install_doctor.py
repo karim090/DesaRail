@@ -234,6 +234,21 @@ class Doctor(unittest.TestCase):
         with redirect_stdout(StringIO()):
             self.assertEqual(doctor.main([REPO], get), 0)
 
+    def test_private_app_unreadable_does_not_claim_the_ruleset_blocks_nothing(self):
+        # DesaRail itself: the ruleset exists and requires guards, but a private App is 404 on
+        # apps/{slug}. "block nothing" was false there; with no App among the bypass actors
+        # there is nothing to tell apart, and with one the text must say what really failed.
+        off = {f"repos/{REPO}/actions/variables?per_page=30": {"variables": [
+            {"name": "RAIL_ADMINS", "value": "owner"}, {"name": "RAIL_BOT", "value": "x[bot]"},
+            {"name": "RAIL_APP_CLIENT_ID", "value": "Iv1"}, {"name": "RAIL_AUTOMERGE", "value": "false"}]},
+            "apps/x": None}
+        self.assertNotIn("ruleset", self.statuses(self.get_for(**off)))
+        app_bypass = {f"repos/{REPO}/rulesets/1": {
+            "name": "desarail", "bypass_actors": [{"actor_type": "Integration", "actor_id": 900}]}}
+        rows = {item: hint for _, item, hint in doctor.diagnose(REPO, self.get_for(**off, **app_bypass))}
+        self.assertIn("is required", rows["ruleset"])
+        self.assertNotIn("block nothing", rows["ruleset"])
+
     def test_reusables_are_not_mistaken_for_wrappers(self):
         # DesaRail's own repo: agent/queue/guards.yml are the reusables. A doctor that only looks
         # at file names says "ok" while the rail's real wrappers (rail-*.yml) go unchecked.

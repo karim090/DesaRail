@@ -176,6 +176,10 @@ jobs:
           # Headless, nobody wakes the agent up: if it backgrounds its tests and ends the turn
           # waiting for a notification, the run ends "success" with no branch and no PR.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          # `@claude` only (the `prompt` input would switch the action out of comment mode): the
+          # PR body must follow the change; the step "Update PR body" applies the file.
+          APPEND_SYSTEM_PROMPT: >-
+            ${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && 'If this pull request comes from a branch named agent/issue-N, after your change write the full PR body to the file .desarail-pr.md at the repository root (do not commit it), describing the PR as it now is, with three headings: "## What changes" (in plain language), "## Out of scope" and "## What I did NOT do" (and why). The workflow replaces the PR body with it after you finish.' || '' }}
         with:
           claude_code_oauth_token: ${{ env.RAIL_OAUTH_TOKEN }}
           anthropic_api_key: ${{ env.RAIL_API_KEY }}
@@ -189,7 +193,7 @@ jobs:
           bot_name: ${{ vars.RAIL_BOT }}
           # With `prompt` the action runs in automation mode; empty keeps the @claude mode.
           prompt: |-
-            ${{ github.event_name == 'workflow_dispatch' && format('Resolve issue #{0} of {1} (read it with: gh issue view {0}). Follow CLAUDE.md if the repo has one. Commit your work on a local branch named agent/issue-{0}. If origin/agent-partial/issue-{0} exists, it holds the work of a previous run that was cut short: start agent/issue-{0} from that branch, read git log and git diff against origin/main, and continue from there. Validate what you change. Do NOT push and do NOT open the PR: when you are done, write the PR body to the file .desarail-pr.md at the repository root (do not commit it); after you finish, the workflow pushes agent/issue-{0}, opens the PR against main with "Closes #{0}" and {3}. Never touch secrets or secret files. Do not modify .github/, CLAUDE.md, AGENTS.md, .claude/ or CODEOWNERS: the guards reject it. Do not delete, skip or weaken existing tests. Run every command in the foreground and wait for it: if you end your turn waiting for a notification, the run is cut without a PR. If you cannot finish, comment on the issue what is missing and why. The PR body (.desarail-pr.md) has three headings: "## What changes" (in plain language), "## Out of scope" and "## What I did NOT do" (and why). If the issue has the label bug, also include the RED output of the new test with the commit sha it ran against, and the GREEN output after the fix. {4}{2}', inputs.issue, github.repository, vars.RAIL_PROMPT_EXTRA, vars.RAIL_AUTOMERGE == 'false' && (vars.RAIL_REVIEWER && format('asks @{0} to review it', vars.RAIL_REVIEWER) || 'leaves it for a human to review') || 'enables auto-merge', format('Task type: {0}. ', fromJSON('{"doc":"doc: documentation only, do not touch code.","fix":"fix: a test that reproduces the bug plus the minimal fix.","feature":"feature.","infra":"infra: CI, build and deployment files only, do not touch the application.","analysis":"analysis: investigate, measure and propose in an issue comment; do NOT open a PR unless it only adds documentation.","rescue":"rescue: the PR for this issue already exists and is stuck (conflict with main or failing checks). Do NOT open a new PR and do not change auto-merge. Check out agent/issue-N (git fetch origin; git checkout agent/issue-N), rebase on origin/main, resolve conflicts keeping what is already on main, run the tests, find out why the failing checks failed, and commit. Do NOT push: the workflow pushes agent/issue-N with --force-with-lease after you finish. If you cannot, comment on the PR why."}')[inputs.type || 'feature'])) || '' }}
+            ${{ github.event_name == 'workflow_dispatch' && format('Resolve issue #{0} of {1} (read it with: gh issue view {0}). Follow CLAUDE.md if the repo has one. Commit your work on a local branch named agent/issue-{0}. If origin/agent-partial/issue-{0} exists, it holds the work of a previous run that was cut short: start agent/issue-{0} from that branch, read git log and git diff against origin/main, and continue from there. Validate what you change. Do NOT push and do NOT open the PR: when you are done, write the PR body to the file .desarail-pr.md at the repository root (do not commit it); after you finish, the workflow pushes agent/issue-{0}, opens the PR against main with "Closes #{0}" and {3}. Never touch secrets or secret files. Do not modify .github/, CLAUDE.md, AGENTS.md, .claude/ or CODEOWNERS: the guards reject it. Do not delete, skip or weaken existing tests. Run every command in the foreground and wait for it: if you end your turn waiting for a notification, the run is cut without a PR. If you cannot finish, comment on the issue what is missing and why. The PR body (.desarail-pr.md) has three headings: "## What changes" (in plain language), "## Out of scope" and "## What I did NOT do" (and why). {4}{2}', inputs.issue, github.repository, vars.RAIL_PROMPT_EXTRA, vars.RAIL_AUTOMERGE == 'false' && (vars.RAIL_REVIEWER && format('asks @{0} to review it', vars.RAIL_REVIEWER) || 'leaves it for a human to review') || 'enables auto-merge', format('Task type: {0}. ', fromJSON('{"doc":"doc: documentation only, do not touch code.","fix":"fix: a test that reproduces the bug plus the minimal fix.","feature":"feature.","infra":"infra: CI, build and deployment files only, do not touch the application.","analysis":"analysis: investigate, measure and propose in an issue comment; do NOT open a PR unless it only adds documentation.","rescue":"rescue: the PR for this issue already exists and is stuck (conflict with main or failing checks). Do NOT open a new PR and do not change auto-merge. Check out agent/issue-N (git fetch origin; git checkout agent/issue-N), rebase on origin/main, resolve conflicts keeping what is already on main, run the tests, find out why the failing checks failed, and commit. Do NOT push: the workflow pushes agent/issue-N with --force-with-lease after you finish. If you cannot, comment on the PR why."}')[inputs.type || 'feature'])) || '' }}
           claude_args: |
             ${{ steps.provider.outputs.model && format('--model {0}', steps.provider.outputs.model) || '' }}
             ${{ (inputs.max_turns || vars.RAIL_MAX_TURNS) && format('--max-turns {0}', inputs.max_turns || vars.RAIL_MAX_TURNS) || '' }}
@@ -200,7 +204,7 @@ jobs:
       # that pushed at minute 70 with its starting token lost the finished work. Also used to
       # save partial work, so it runs on cancellation and failure too.
       - id: publish_token
-        if: always() && inputs.issue != '' && steps.agent.conclusion != 'skipped'
+        if: always() && (inputs.issue != '' || github.event.issue.pull_request) && steps.agent.conclusion != 'skipped'
         uses: ./.desarail/actions/token
         with:
           client_id: ${{ vars.RAIL_APP_CLIENT_ID }}
@@ -220,6 +224,17 @@ jobs:
           RAIL_AUTOMERGE: ${{ vars.RAIL_AUTOMERGE }}
           RAIL_REVIEWER: ${{ vars.RAIL_REVIEWER }}
         run: python3 -I .desarail/actions/publish/publish.py
+
+      # `@claude` on a PR: the agent pushed itself; its PR body file replaces the old body
+      # (agent/issue-N PRs only, see publish.py).
+      - name: Update PR body
+        if: success() && github.event_name == 'issue_comment' && github.event.issue.pull_request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.publish_token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+        run: python3 -I .desarail/actions/publish/publish.py body
 
       # Runners are ephemeral: on a timeout, cancellation, agent error or failed publish the work
       # was lost and the issue restarted from zero. Commits and uncommitted changes go to

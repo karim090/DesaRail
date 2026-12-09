@@ -37,7 +37,7 @@ Rules (one at a time per repo by default, in dependency order):
   `in-progress`, cuts and the turn limit are judged by the run of THAT issue; with a live run
   that cannot be attributed (an `@claude` comment, an old wrapper) nothing is judged.
 - An agent PR without the mandatory body block ("What changes", "Out of scope", "What I did
-  NOT do"; on `bug` issues also the red output with the sha and the green one) => auto-merge
+  NOT do") => auto-merge
   is disabled, the missing parts are commented and the issue becomes `blocked`. A PR that does
   not say what it left out never merges on its own. When the repo runs the guards check, the
   body is judged there instead.
@@ -88,7 +88,6 @@ AGENT = "agent"
 IN_PROGRESS = "in-progress"
 BLOCKED = "blocked"
 PAUSED = "paused"
-BUG = "bug"
 # Workflow files in the consuming repo (templates/workflows/). The queue reads the agent's runs
 # and dispatches it by file name; it reads its own previous runs to notice pause/resume.
 # RAIL_AGENT_WORKFLOW / RAIL_QUEUE_WORKFLOW rename them (DesaRail's own repo needs it: there these
@@ -565,21 +564,11 @@ def has_guards(checks):
     return any(_is_guards(c["name"]) for c in checks)
 
 
-# A bare token needs a letter so plain numbers do not pass; after "commit"/"sha" any hex counts:
-# about 1 in 27 seven-char sha prefixes has no letter at all (6900525 is a real one).
-_SHA = re.compile(r"(?<![0-9a-zA-Z])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9a-zA-Z])"
-                  r"|(?i:\b(?:commit|sha)\b)\W{0,3}[0-9a-f]{7,40}(?![0-9a-zA-Z])")
-_RED_WORD = re.compile(r"(?i)\bred\b")
-_GREEN_WORD = re.compile(r"(?i)\bgreen\b")
-
-
-def pr_body_missing(body, is_bug):
+def pr_body_missing(body):
     """What the agent PR body lacks (list of texts; empty = complete). Pure.
 
-    Requires the three headings with content under them. For `bug`, also the red output with
-    the sha it ran against and the green one (it is enough that the body names them: the shape
-    is what code can verify; whether the content is true is for the human reviewer, or for the
-    red-green check).
+    Requires the three headings with content under them. A `bug`'s red/green evidence is not
+    asked of the body: the red-green check measures it and posts it on the PR.
     """
     body = body or ""
     lines = body.splitlines()
@@ -598,13 +587,6 @@ def pr_body_missing(body, is_bug):
             rest.append(l)
         if not "".join(rest).strip():
             missing.append(f'content under "{title}"')
-    if is_bug:
-        if not _RED_WORD.search(body):
-            missing.append("RED test output (before the fix)")
-        if not _SHA.search(body):
-            missing.append("sha the red test ran against")
-        if not _GREEN_WORD.search(body):
-            missing.append("GREEN test output (after the fix)")
     return missing
 
 
@@ -1107,6 +1089,9 @@ def owner_quota(owner, repo, name, now, token, run=subprocess.run, max_runs=20, 
     return None
 
 
+NOT_REQUIRED = "the `guards` check is not a required status check on the default branch"
+
+
 def preflight(rules, rulesets, bot_id, app_id=None):
     """Why auto-merge is not safe on the default branch, or None. Pure. Fail closed.
 
@@ -1116,7 +1101,9 @@ def preflight(rules, rulesets, bot_id, app_id=None):
     bot_id: numeric id of RAIL_BOT; None if RAIL_BOT is not set; False if it is set but its id
     could not be read (refuses: the bypass check cannot be done).
     app_id: when RAIL_BOT is a GitHub App (`<slug>[bot]`), the App's id: rulesets list an App as
-    an `Integration` bypass actor, not as a User. None = not an App; False = unreadable (refuses).
+    an `Integration` bypass actor, not as a User. None = not an App; False = unreadable, which
+    refuses only if some ruleset has an Integration bypass actor (a private App's `apps/{slug}`
+    is 404 to the queue and to the admin's `gh`; with no Integration actor there is nothing to match).
 
     Auto-merge only waits for the checks the branch REQUIRES: if `guards` is not required, an
     agent PR merges green without ever being judged. A bot that can bypass the rules can merge
@@ -1128,12 +1115,14 @@ def preflight(rules, rulesets, bot_id, app_id=None):
                 for r in rules if isinstance(r, dict) and r.get("type") == "required_status_checks"
                 for c in ((r.get("parameters") or {}).get("required_status_checks") or [])]
     if not any(_is_guards(c) for c in required):
-        return ("the `guards` check is not a required status check on the default branch "
-                f"(required: {', '.join(required) or 'none'})")
+        return f"{NOT_REQUIRED} (required: {', '.join(required) or 'none'})"
     if bot_id is False:
         return "could not read the account id of RAIL_BOT (to check the ruleset bypass list)"
-    if app_id is False:
-        return "could not read the GitHub App behind RAIL_BOT (to check the ruleset bypass list)"
+    integrations = sorted({a.get("actor_id") for rs in rulesets for a in (rs.get("bypass_actors") or [])
+                           if a.get("actor_type") == "Integration"})
+    if app_id is False and integrations:
+        return ("could not read the id of the GitHub App behind RAIL_BOT, so it cannot be told apart "
+                f"from the App bypass actors {integrations} of the rulesets")
     bypassers = {("User", bot_id)} if bot_id is not None else set()
     if app_id is not None:
         bypassers.add(("Integration", app_id))
@@ -1510,10 +1499,9 @@ def main():
         checks = [c for page in api(f"repos/{repo}/commits/{pr['head']['sha']}/check-runs?per_page=100")
                   for c in page["check_runs"]]
         pr_issue = next((i for i in open_issues if i["number"] == n), {})
-        is_bug = BUG in {l["name"] for l in pr_issue.get("labels", [])}
         # With the guards check in place, it already judged the body (and a red makes the PR
         # `stuck` below); without it (repo without the guards wrapper yet) it is judged here.
-        missing = [] if has_guards(checks) else pr_body_missing(pr.get("body"), is_bug)
+        missing = [] if has_guards(checks) else pr_body_missing(pr.get("body"))
         if missing:
             text = ", ".join(missing)
             print(f"#{n}: PR #{p['number']} without the mandatory block ({text}) => blocked")
@@ -1522,9 +1510,8 @@ def main():
                 gh("pr", "merge", str(p["number"]), "-R", repo, "--disable-auto", check=False)
                 gh("pr", "comment", str(p["number"]), "-R", repo, "--body",
                    f"The queue disabled auto-merge: the PR lacks {text}. Complete the body with "
-                   "\"What changes\", \"Out of scope\" and \"What I did NOT do\" (and, on a `bug`, the "
-                   "red output with the sha and the green one). A PR that does not say what it left "
-                   "out does not merge on its own.")
+                   "\"What changes\", \"Out of scope\" and \"What I did NOT do\". A PR that does not "
+                   "say what it left out does not merge on its own.")
                 block(n, pr_issue.get("title", ""), f"PR #{p['number']} without the block: {text}",
                       f"The queue marked it `blocked`: PR #{p['number']} lacks the mandatory "
                       f"block ({text}). Auto-merge was disabled; complete the body and remove "

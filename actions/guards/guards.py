@@ -17,7 +17,7 @@ bot can push commits onto a human's PR), or when its branch is `agent/issue-N`. 
 history cannot be read, the PR is judged: the guard fails closed. Reasons to fail (each one alone turns the check red):
 
 - body: the PR body lacks the required headings (`agent_queue.BODY_HEADINGS`) with content
-  under them, or, on a `bug` issue, the red output with the base sha and the green output.
+  under them. A `bug`'s red/green evidence is not read from the body: `red_green.py` measures it.
 - branch: the bot authored or pushed to a PR whose branch is not `agent/issue-N` (the queue
   only knows that shape; anything else is the agent acting outside its run contract).
 - tests: the PR deletes, renames, or removes lines from a test file that already existed.
@@ -189,13 +189,13 @@ def protected_touched(files, extra=()):
     return out
 
 
-def decide(pr, files, issue_labels, env, patterns, pushed=False):
+def decide(pr, files, env, patterns, pushed=False):
     """Reasons the PR fails (empty list = it passes). Pure. `pushed`: see `bot_pushed`."""
     author, branch = pr["user"]["login"], pr["head"]["ref"]
     bot = (env.get("RAIL_BOT") or "").strip()
     if not judged(author, branch, bot, pushed):
         return []
-    faults = list(agent_queue.pr_body_missing(pr.get("body") or "", "bug" in issue_labels))
+    faults = list(agent_queue.pr_body_missing(pr.get("body") or ""))
     reason = wrong_branch(author, branch, bot, pushed)
     if reason:
         faults.append(reason)
@@ -223,8 +223,7 @@ def comment_text(faults):
     if body:
         parts.append(f"the PR body is missing {', '.join(body)}. Fill in "
                      + ", ".join(f"«{h}»" for h in agent_queue.BODY_HEADINGS)
-                     + " (and, on a `bug`, the RED output with the base sha and the GREEN one)."
-                     " Editing the body re-runs this check.")
+                     + ". Editing the body re-runs this check.")
     for x in rest:
         parts.append(f"\n- {x}")
     if rest:
@@ -278,12 +277,8 @@ def main(argv, run=gh, env=None):
         print(f"PR #{number} by {pr['user']['login']} from {pr['head']['ref']}: "
               "not the agent's, nothing to judge")
         return 0
-    n = issue_of(pr["head"]["ref"])
-    labels = set()
-    if n is not None:
-        labels = {x["name"] for x in json.loads(run("api", f"repos/{repo}/issues/{n}"))["labels"]}
     files = paginated(run, f"repos/{repo}/pulls/{number}/files?per_page=100")
-    faults = decide(pr, files, labels, env, load_skip_patterns(), pushed)
+    faults = decide(pr, files, env, load_skip_patterns(), pushed)
     if not faults:
         print(f"PR #{number}: guards OK")
         return 0

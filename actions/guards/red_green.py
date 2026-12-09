@@ -230,28 +230,72 @@ def judge(resolve_ok, applicable, reason, has_command, files, red_result, green_
 
 
 def fence(text):
-    return "~~~~text\n" + (text or "").replace("~~~~", "~ ~ ~ ~") + "\n~~~~\n"
+    """Code block holding `text` verbatim: the fence is longer than any run of `~` in it, so the
+    output cannot close it (Python's tracebacks underline with `~~~~^^^^`). Pure."""
+    text = text or ""
+    longest = max((len(m) for m in re.findall(r"~+", text)), default=0)
+    bar = "~" * max(4, longest + 1)
+    return f"{bar}text\n{text}\n{bar}\n"
 
 
-def verdict(env):
+COMMENT_MARKER = "<!-- desarail:red-green -->"
+COMMENT_AUTHOR = "github-actions[bot]"
+
+
+def evidence(env):
+    """Base sha and the red/green output as the jobs reported them, or "" if neither ran. Pure."""
+    if env.get("RG_APPLICABLE") != "true" or env.get("RG_RED_RESULT") in (None, "", "skipped"):
+        return ""
+    return (f"Base sha: `{env.get('RG_BASE_SHA', '')}` · head sha: `{env.get('RG_HEAD_SHA', '')}`\n\n"
+            "Exit codes and logs below are as reported by the jobs that ran the PR's"
+            " code (informational; the verdict uses the job results).\n\n"
+            f"**Red** (job {env.get('RG_RED_RESULT')}, exit {env.get('RG_RED_EXIT') or '?'}):\n\n"
+            f"{fence(env.get('RG_RED_TAIL'))}\n"
+            f"**Green** (job {env.get('RG_GREEN_RESULT')}, exit {env.get('RG_GREEN_EXIT') or '?'}):\n\n"
+            f"{fence(env.get('RG_GREEN_TAIL'))}")
+
+
+def own_comment(comments):
+    """Id of this check's earlier comment, or None. Only ours: anyone can paste the marker. Pure."""
+    for c in comments:
+        if (c.get("user") or {}).get("login") == COMMENT_AUTHOR and COMMENT_MARKER in (c.get("body") or ""):
+            return c["id"]
+    return None
+
+
+def publish_evidence(env, text, run):
+    """One PR comment with the evidence, edited in place on every run. Not fatal: the verdict
+    stands on the job results, and the step summary has the same text."""
+    repo, number = env.get("RG_REPO"), env.get("RG_PR")
+    if not (repo and number):
+        return
+    try:
+        previous = guards.paginated(run, f"repos/{repo}/issues/{number}/comments?per_page=100")
+        cid = own_comment(previous)
+        if cid is None:
+            run("api", "-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={text}")
+        else:
+            run("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{cid}", "-f", f"body={text}")
+    except (SystemExit, ValueError, TypeError, KeyError) as e:
+        print(f"::warning::could not publish the red→green evidence on the PR ({e}); it is in the job summary")
+
+
+def verdict(env, run=None):
     """RG_* come from the job env, set by guards.yml from `needs.*`."""
+    run = run or gh
     ok, message = judge(
         env.get("RG_RESOLVE_RESULT") == "success", env.get("RG_APPLICABLE") == "true",
         env.get("RG_REASON", ""), bool((env.get("RAIL_TEST_COMMAND") or "").strip()),
         json.loads(env.get("RG_FILES") or "[]"), env.get("RG_RED_RESULT"), env.get("RG_GREEN_RESULT"),
         env.get("RAIL_RED_EXIT_CODES", ""))
+    head = f"### DesaRail red→green: {'ok' if ok else 'red'}\n\n{message}\n\n"
+    proof = evidence(env)
     summary = env.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as fh:
-            fh.write(f"### DesaRail red→green: {'ok' if ok else 'red'}\n\n{message}\n\n")
-            if env.get("RG_APPLICABLE") == "true" and env.get("RG_RED_RESULT"):
-                fh.write(f"Base sha: `{env.get('RG_BASE_SHA', '')}` · head sha: `{env.get('RG_HEAD_SHA', '')}`\n\n"
-                         "Exit codes and logs below are as reported by the jobs that ran the PR's"
-                         " code (informational; the verdict uses the job results).\n\n"
-                         f"**Red** (job {env.get('RG_RED_RESULT')}, exit {env.get('RG_RED_EXIT') or '?'}):\n\n"
-                         f"{fence(env.get('RG_RED_TAIL'))}\n"
-                         f"**Green** (job {env.get('RG_GREEN_RESULT')}, exit {env.get('RG_GREEN_EXIT') or '?'}):\n\n"
-                         f"{fence(env.get('RG_GREEN_TAIL'))}")
+            fh.write(head + proof)
+    if proof:
+        publish_evidence(env, f"{COMMENT_MARKER}\n{head}{proof}", run)
     print(("" if ok else "::error::") + "red→green: " + message)
     return 0 if ok else 1
 
@@ -281,7 +325,7 @@ def main(argv, env=None, run=gh):
     if argv[:1] == ["run"] and len(argv) == 2:
         return run_phase(argv[1], env)
     if argv == ["verdict"]:
-        return verdict(env)
+        return verdict(env, run)
     sys.exit("usage: red_green.py resolve <owner/repo> <pr> | run red|green | verdict")
 
 
