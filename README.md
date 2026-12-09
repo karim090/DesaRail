@@ -29,7 +29,9 @@ Before you start:
   - **GitHub Pro** (USD 4/month at the time of writing; check github.com/pricing): rulesets on
     private repos, so auto-merge can stay on.
   - **Public repo** with GitHub-hosted runners (`ubuntu-latest`): rulesets on Free, auto-merge can
-    stay on. Self-hosted runners are not allowed there.
+    stay on. Self-hosted runners are not allowed there. GitHub blocks `pull_request_target` on
+    public repos by default, so the guards wrapper needs an Actions policy that allows it
+    (`docs/setup.md`, section 6).
 - **Quota.** With a subscription credential, the queue's runs consume the same usage windows
   (5-hour and weekly) as your own use of that subscription.
 - **Your own identity and credentials.** DesaRail ships no credentials and there is no shared

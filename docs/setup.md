@@ -257,9 +257,32 @@ Free has no rulesets on private repositories, so this section cannot be done the
 |---|---|---|
 | Private repo on Free, `RAIL_AUTOMERGE=false` (**default for this case**; `install.py --no-automerge`) | off | Every agent PR waits for a human. The guards run and comment on each PR but block nothing: read them before merging. Nothing stops the agent's identity from pushing to `main` except the prompt and your review of the result, so watch `main`'s history. |
 | GitHub Pro (USD 4/month at the time of writing; check github.com/pricing) | on | Rulesets on private repos: follow this section as written. |
-| Public repo, GitHub-hosted runners (`ubuntu-latest`) | on | Rulesets on Free. Self-hosted runners are refused on public repos (see the top of this page). |
+| Public repo, GitHub-hosted runners (`ubuntu-latest`) | on | Rulesets on Free. Self-hosted runners are refused on public repos (see the top of this page). Needs the `pull_request_target` policy below. |
 
 `scripts/doctor.py` shows this case as `info` (not an error) when `RAIL_AUTOMERGE=false`.
+
+### Public repo: allow `pull_request_target` for the guards
+
+GitHub blocks `pull_request_target` on public repositories by default
+([GitHub Docs](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)).
+Without an Actions policy that allows it, the guards wrapper ends in `startup_failure` on every
+PR ("GitHub restricts `pull_request_target` on public repositories by default") and its checks
+never report. Allow it for the guards wrapper only: Settings → Actions → **Policies** → new
+policy, restrict events, targeted at that workflow path. Or with the API (repository admin):
+
+```bash
+gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" repos/<owner>/<repo>/actions/policies --input - <<'JSON'
+{"name": "desarail-guards", "enforcement": "active",
+ "conditions": {"workflow_path": {"include": [".github/workflows/guards.yml"], "exclude": []}},
+ "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}]}
+JSON
+```
+
+Use your guards wrapper's path in `include`. Scoping it to that one file matters: the rule lists
+the events *allowed*, so a policy for the whole repo could block the queue's and your CI's events.
+The guards are built for this event: they read the PR through the API and run its tests (the
+red→green check) only on PRs authored or pushed by `RAIL_BOT`, never code from forks.
+Private repositories are not affected.
 
 `guards` runs on `pull_request_target`: GitHub uses the workflow file from the base branch, so a
 PR cannot change the guard that judges it.
