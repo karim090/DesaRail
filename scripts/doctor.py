@@ -8,6 +8,7 @@ missing) or `info` (worth knowing, nothing to fix). Exit 1 if anything is missin
 queue runs before dispatching (agent_queue.preflight): the doctor and the queue cannot disagree.
 """
 import base64
+import json
 import os
 import re
 import sys
@@ -15,13 +16,14 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "actions", "queue"))
 sys.path.insert(0, os.path.join(HERE, "..", "actions", "runner"))
+sys.path.insert(0, os.path.join(HERE, "..", "actions", "vocabulary"))
 import agent_queue  # noqa: E402
 import runner  # noqa: E402
+import vocabulary  # noqa: E402
 
 # A wrapper is a workflow that calls DesaRail's reusable with `uses:`. In DesaRail's own repo
 # agent.yml/queue.yml/guards.yml ARE the reusables, so a file name alone proves nothing.
 REUSABLES = ("agent", "queue", "guards")
-LABELS = (agent_queue.AGENT, agent_queue.IN_PROGRESS, agent_queue.BLOCKED, agent_queue.PAUSED, "bug")
 CLAUDE_SECRETS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 OK, MISSING, UNVERIFIED, INFO = "ok", "missing", "unverified", "info"
 
@@ -50,6 +52,45 @@ def file_text(get, repo, path, ref):
         return base64.b64decode(found["content"]).decode("utf-8", "replace")
     except ValueError:
         return None
+
+
+def labels_of(v):
+    """The labels the queue and the guards need, in the repo's vocabulary. Pure."""
+    return (v.agent, v.in_progress, v.blocked, v.paused, v.bug)
+
+
+def effective_vocabulary(repo, get, values):
+    """(Vocabulary or None, where it comes from, error or None). RAIL_VOCABULARY is read like
+    `vars` in a workflow: the repository's variable wins over the organization's."""
+    raw, source = (values or {}).get("RAIL_VOCABULARY"), "repository variable"
+    if not (raw or "").strip():
+        org = get(f"repos/{repo}/actions/organization-variables?per_page=30")
+        found = ({x.get("name"): x.get("value") for x in org.get("variables", [])}
+                 if isinstance(org, dict) else {})
+        raw, source = found.get("RAIL_VOCABULARY"), "organization variable"
+        if not (raw or "").strip():
+            source = "defaults (RAIL_VOCABULARY not set)" if isinstance(org, dict) else \
+                "defaults (organization variables could not be read)"
+    try:
+        return vocabulary.load(raw), source, None
+    except vocabulary.VocabularyError as e:
+        return None, source, str(e)
+
+
+def vocabulary_rows(v, source, error, wrapper_text):
+    """Rows for the vocabulary: the effective one (printed whole: it decides which labels and
+    branches the rail reads) and whether the agent wrapper names its runs the same way. Pure."""
+    if error:
+        return [(MISSING, "vocabulary", f"{source}: {error}. The queue, the guards and the agent fail until fixed")]
+    changed = {k: x for k, x in v.as_dict().items() if x != vocabulary.DEFAULT.as_dict()[k]}
+    out = [(OK, "vocabulary", f"{source}: " + json.dumps(v.as_dict(), ensure_ascii=False)
+            + (f" (changed: {', '.join(sorted(changed))})" if changed else ""))]
+    if "run_title" in changed and wrapper_text is not None and "run_title" not in wrapper_text:
+        out.append((MISSING, "agent wrapper run-name",
+                    f"run_title is {v.run_title!r} but the agent wrapper's run-name does not read it: the "
+                    "queue would not recognize its runs and would dispatch the issue again. Copy "
+                    "run-name from templates/workflows/agent.yml"))
+    return out
 
 
 def wrapper_rows(repo, branch, get, values):
@@ -97,8 +138,13 @@ def diagnose(repo, get):
               if isinstance(variables, dict) else None)
     out += wrapper_rows(repo, branch, get, values or {})
 
+    vocab, source, error = effective_vocabulary(repo, get, values)
+    agent_wf = agent_queue.agent_workflow(values or {})
+    wrapper = file_text(get, repo, f".github/workflows/{agent_wf}", branch) if agent_wf else None
+    out += vocabulary_rows(vocab, source, error, wrapper)
+
     labels = names(get(f"repos/{repo}/labels?per_page=100"), None)
-    for label in LABELS:
+    for label in labels_of(vocab or vocabulary.DEFAULT):
         if labels is None:
             out.append((UNVERIFIED, f"label {label}", "could not list labels"))
         else:

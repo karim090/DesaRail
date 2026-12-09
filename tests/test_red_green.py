@@ -15,6 +15,8 @@ import tempfile
 import unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I runs leave it out
+from words import V, tr  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "actions", "guards"))
 sys.path.insert(0, os.path.join(ROOT, "actions", "queue"))
 import red_green as rg  # noqa: E402
@@ -32,7 +34,7 @@ def read(path):
         return fh.read()
 
 
-def pr(branch="agent/issue-7", author=BOT):
+def pr(branch=tr("agent/issue-7"), author=BOT):
     return {"head": {"ref": branch, "sha": "h" * 40, "repo": {"full_name": "o/r"}},
             "base": {"sha": "b" * 40}, "user": {"login": author}}
 
@@ -45,20 +47,20 @@ FILES = [{"filename": "tests/test_bug.py", "status": "added"},
 
 class Resolve(unittest.TestCase):
     def test_applies_only_to_the_bots_bug_prs(self):
-        r = rg.resolve(pr(), {"bug"}, FILES, BOT)
+        r = rg.resolve(pr(), {tr("bug")}, FILES, BOT)
         self.assertTrue(r["applicable"])
         self.assertEqual(r["files"], ["tests/test_bug.py", "tests/test_old.py"])
         self.assertEqual(r["base_sha"], "b" * 40)
 
     def test_never_applies_to_code_the_bot_did_not_touch(self):
         # Applicable gates every checkout of PR code: a stranger's PR must never get here.
-        self.assertFalse(rg.resolve(pr(author="stranger"), {"bug"}, FILES, BOT)["applicable"])
-        self.assertFalse(rg.resolve(pr(), {"bug"}, FILES, "")["applicable"])
-        self.assertTrue(rg.resolve(pr(author="alice"), {"bug"}, FILES, BOT, pushed=True)["applicable"])
+        self.assertFalse(rg.resolve(pr(author="stranger"), {tr("bug")}, FILES, BOT)["applicable"])
+        self.assertFalse(rg.resolve(pr(), {tr("bug")}, FILES, "")["applicable"])
+        self.assertTrue(rg.resolve(pr(author="alice"), {tr("bug")}, FILES, BOT, pushed=True)["applicable"])
 
     def test_not_a_bug_or_not_an_agent_branch(self):
         self.assertFalse(rg.resolve(pr(), {"feature"}, FILES, BOT)["applicable"])
-        self.assertFalse(rg.resolve(pr("fix/x"), {"bug"}, FILES, BOT)["applicable"])
+        self.assertFalse(rg.resolve(pr("fix/x"), {tr("bug")}, FILES, BOT)["applicable"])
 
     def test_main_resolve_writes_outputs(self):
         def gh(*args):
@@ -66,7 +68,7 @@ class Resolve(unittest.TestCase):
             if last.endswith("/pulls/3"):
                 return json.dumps(pr())
             if last.endswith("/issues/7"):
-                return json.dumps({"labels": [{"name": "bug"}]})
+                return json.dumps({"labels": [{"name": tr("bug")}]})
             if "/activity?" in last:
                 return json.dumps([[]])
             if "/files" in last:
@@ -174,7 +176,7 @@ class Judge(unittest.TestCase):
         self.assertFalse(self.judge(green_result="skipped")[0])
 
     def test_not_applicable_passes_explicitly(self):
-        ok, msg = self.judge(applicable=False, reason="the issue is not a `bug`", red_result="skipped",
+        ok, msg = self.judge(applicable=False, reason=tr("the issue is not a `bug`"), red_result="skipped",
                              green_result="skipped")
         self.assertTrue(ok)
         self.assertIn("not applicable", msg)
@@ -254,7 +256,7 @@ class Evidence(unittest.TestCase):
         self.assertEqual(call[:4], ("api", "-X", "PATCH", "repos/o/r/issues/comments/2"))
 
     def test_nothing_ran_nothing_posted(self):
-        env = {**self.ENV, "RG_APPLICABLE": "false", "RG_REASON": "the issue is not a `bug`",
+        env = {**self.ENV, "RG_APPLICABLE": "false", "RG_REASON": tr("the issue is not a `bug`"),
                "RG_RED_RESULT": "skipped", "RG_GREEN_RESULT": "skipped"}
         code, writes, _ = self.verdict([], env)
         self.assertEqual((code, writes), (0, []))

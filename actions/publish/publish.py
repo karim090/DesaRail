@@ -25,16 +25,22 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vocabulary"))
+import vocabulary  # noqa: E402
+
+# Branch names come from RAIL_VOCABULARY, the same loader the queue and the guards read them with.
+V = vocabulary.from_env()
+
 BODY_FILE = ".desarail-pr.md"
 STUB = "The agent did not write a PR body ({}).".format(BODY_FILE)
 
 
 def branch_of(issue):
-    return f"agent/issue-{issue}"
+    return V.branch(issue)
 
 
 def partial_of(issue):
-    return f"agent-partial/issue-{issue}"
+    return V.partial(issue)
 
 
 def body_for(issue, written):
@@ -51,10 +57,10 @@ def body_update(head_ref, written):
     Only on `agent/issue-N` PRs (a human's PR keeps the body they wrote) and only if the agent
     wrote the file: without it, the old body may be stale but a stub would be worse.
     """
-    m = re.fullmatch(r"agent/issue-(\d+)", head_ref or "")
-    if not m or not (written or "").strip():
+    issue = V.issue_of_branch(head_ref)
+    if issue is None or not (written or "").strip():
         return None
-    return body_for(m.group(1), written)
+    return body_for(issue, written)
 
 
 def update_body(env, runner):
@@ -64,7 +70,7 @@ def update_body(env, runner):
     body = body_update(head, written)
     if body is None:
         print(f"::notice::PR body left as is (branch {head}, {BODY_FILE} "
-              f"{'written' if written.strip() else 'not written'}; only agent/issue-N PRs with it change)")
+              f"{'written' if written.strip() else 'not written'}; only {V.branch('N')} PRs with it change)")
         return 0
     path = os.path.join(env.get("RUNNER_TEMP", "."), "desarail-pr-body.md")
     with open(path, "w") as f:

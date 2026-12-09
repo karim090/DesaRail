@@ -3,6 +3,8 @@ import os
 import sys
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I runs leave it out
+from words import V, tr  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions", "provider"))
 import provider  # noqa: E402
 
@@ -19,21 +21,21 @@ class Choose(unittest.TestCase):
 
     def test_default_order_skips_a_metered_key_without_cap(self):
         # An API key alone never spends until someone sets a monthly cap.
-        self.assertEqual(provider.choose({}, BOTH)[0], "oauth")
+        self.assertEqual(provider.choose({}, BOTH)[0], tr("oauth"))
         env = {"RAIL_MONTHLY_CAP_USD_ANTHROPIC": "20"}
         self.assertEqual(provider.choose(env, BOTH)[0], "anthropic")
 
     def test_the_queue_label_decides(self):
-        env = {"RAIL_PROVIDERS": "oauth,my-proxy", "RAIL_MONTHLY_CAP_USD_MY_PROXY": "10",
+        env = {"RAIL_PROVIDERS": tr("oauth,my-proxy"), "RAIL_MONTHLY_CAP_USD_MY_PROXY": "10",
                "RAIL_PROVIDER_MY_PROXY_URL": "https://proxy.example"}
         secrets = {"RAIL_KEY_MY_PROXY", "CLAUDE_CODE_OAUTH_TOKEN"}
         self.assertEqual(provider.choose(env, secrets, "my-proxy")[0], "my-proxy")
 
     def test_label_without_secret_falls_back_to_the_first_available(self):
-        env = {"RAIL_PROVIDERS": "oauth,my-proxy", "RAIL_MONTHLY_CAP_USD_MY_PROXY": "10",
+        env = {"RAIL_PROVIDERS": tr("oauth,my-proxy"), "RAIL_MONTHLY_CAP_USD_MY_PROXY": "10",
                "RAIL_PROVIDER_MY_PROXY_URL": "https://proxy.example"}
         name, notes = provider.choose(env, {"CLAUDE_CODE_OAUTH_TOKEN"}, "my-proxy")
-        self.assertEqual(name, "oauth")
+        self.assertEqual(name, tr("oauth"))
         self.assertTrue(any("my-proxy" in n for n in notes))
 
     def test_comment_without_label_uses_the_first_with_secret(self):
@@ -46,7 +48,7 @@ class Choose(unittest.TestCase):
 
 class Credential(unittest.TestCase):
     def test_oauth_is_the_oauth_token_without_url(self):
-        self.assertEqual(provider.credential("oauth", {}, {"CLAUDE_CODE_OAUTH_TOKEN": "t"}),
+        self.assertEqual(provider.credential(tr("oauth"), {}, {"CLAUDE_CODE_OAUTH_TOKEN": "t"}),
                          ("t", "", "", "CLAUDE_CODE_OAUTH_TOKEN"))
 
     def test_custom_provider_uses_its_url_and_key(self):

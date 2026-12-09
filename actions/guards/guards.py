@@ -43,7 +43,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "queue"))
 import agent_queue  # noqa: E402
 
-BRANCH = re.compile(r"agent/issue-(\d+)")
 TEST_FILE = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$"
                        r"|\.(test|spec)\.[jt]sx?$|_spec\.rb$")
 CERTIFICATE = re.compile(r"\.(pem|crt)$")
@@ -64,8 +63,7 @@ MARKER = "<!-- desarail:guards:{} -->"
 
 def issue_of(branch):
     """Issue number from the branch, or None. Never from the body: the agent writes the body."""
-    m = BRANCH.fullmatch(branch or "")
-    return int(m.group(1)) if m else None
+    return agent_queue.V.issue_of_branch(branch)
 
 
 def bot_pushed(activities, bot):
@@ -90,7 +88,7 @@ def wrong_branch(author, branch, bot, pushed=False):
     """Reason if the bot authored or pushed to a PR not on `agent/issue-N`, else None. Pure."""
     if bot_involved(author, bot, pushed) and issue_of(branch) is None:
         who = "authored" if author == bot else "pushed to"
-        return f"{PREFIX_BRANCH}the bot {who} {branch or '(none)'} (expected agent/issue-N)"
+        return f"{PREFIX_BRANCH}the bot {who} {branch or '(none)'} (expected {agent_queue.V.branch('N')})"
     return None
 
 

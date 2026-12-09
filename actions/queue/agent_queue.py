@@ -84,10 +84,16 @@ import tempfile
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-AGENT = "agent"
-IN_PROGRESS = "in-progress"
-BLOCKED = "blocked"
-PAUSED = "paused"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vocabulary"))
+import vocabulary  # noqa: E402
+
+# Every word the queue reads or writes comes from RAIL_VOCABULARY (actions/vocabulary): the same
+# loader the guards, publish and the agent's prompt use. Invalid = the queue does not start.
+V = vocabulary.from_env()
+AGENT = V.agent
+IN_PROGRESS = V.in_progress
+BLOCKED = V.blocked
+PAUSED = V.paused
 # Workflow files in the consuming repo (templates/workflows/). The queue reads the agent's runs
 # and dispatches it by file name; it reads its own previous runs to notice pause/resume.
 # RAIL_AGENT_WORKFLOW / RAIL_QUEUE_WORKFLOW rename them (DesaRail's own repo needs it: there these
@@ -112,8 +118,10 @@ def agent_workflow(env):
 
 def queue_workflow(env):
     return workflow_file(env, "RAIL_QUEUE_WORKFLOW", QUEUE_WORKFLOW)
-BRANCH_PREFIX = "agent/"
-_AGENT_BRANCH = re.compile(r"agent/issue-(\d+)")
+
+
+# Open PRs whose branch starts with this occupy a slot (with the default vocabulary: `agent/`).
+BRANCH_PREFIX = V.branch_prefix[:V.branch_prefix.rfind("/") + 1] or V.branch_prefix
 # Between `gh workflow run` and the run showing up in the API there is a delay (longer with a
 # degraded Actions). Before this grace period, `in-progress` without a run is NOT orphaned.
 ORPHAN_GRACE = timedelta(minutes=15)
@@ -136,30 +144,30 @@ MAX_CUTS = 6
 
 # Task types (labels `type:*`). No label = DEFAULT_TYPE. Models are NOT in the code: they are
 # set as variables (`resolve`).
-TYPES = ("doc", "fix", "feature", "infra", "analysis", "rescue")
+TYPES = vocabulary.TYPES
 DEFAULT_TYPE = "feature"
-TYPE_PREFIX = "type:"
-AREA_PREFIX = "area:"
+TYPE_PREFIX = V.type_prefix
+AREA_PREFIX = V.area_prefix
 
 # Model providers (RAIL_PROVIDERS). `oauth` uses CLAUDE_CODE_OAUTH_TOKEN and is unmetered here;
 # every other provider is metered and needs a monthly USD cap. `anthropic` has a fixed URL
 # (provider.py); any other name is a custom Anthropic-compatible endpoint.
-DEFAULT_UNMETERED = "oauth"
-PROVIDER_PREFIX = "provider:"
-BUILT_IN = ("anthropic", "oauth")
-DEFAULT_PROVIDERS = ["anthropic", "oauth"]
-BUILT_IN_SECRET = {"oauth": "CLAUDE_CODE_OAUTH_TOKEN", "anthropic": "ANTHROPIC_API_KEY"}
+DEFAULT_UNMETERED = V.oauth_provider
+PROVIDER_PREFIX = V.provider_prefix
+BUILT_IN = ("anthropic", DEFAULT_UNMETERED)
+DEFAULT_PROVIDERS = ["anthropic", DEFAULT_UNMETERED]
+BUILT_IN_SECRET = {DEFAULT_UNMETERED: "CLAUDE_CODE_OAUTH_TOKEN", "anthropic": "ANTHROPIC_API_KEY"}
 _PROVIDER_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # Artifact left by the agent workflow on every metered run: the spend travels in its name, so
 # the queue sums it without downloading anything (and it outlives the transcript).
-_COST_ARTIFACT = re.compile(r"^desarail-cost-([a-z0-9-]+)-(\d+(?:\.\d+)?|na)-run-\d+$")
+_COST_ARTIFACT = re.compile("^" + re.escape(V.cost_artifact_prefix) + r"([a-z0-9-]+)-(\d+(?:\.\d+)?|na)-run-\d+$")
 _CHOSEN = re.compile(r"DESARAIL_PROVIDER=([a-z0-9-]+)")
 # A run that ended longer ago than this cannot be exhausting anyone anymore.
 EXHAUSTED_WINDOW = timedelta(hours=6)
 
 # "Depends on #1", "Depends on: #1 and #3", "- Depends on #1", or the heading
 # "### Depends on" with the #N on the following lines (as the issue template renders it).
-_DEPENDS = re.compile(r"(?i)^[#\s*>-]*depends on\b:?(.*)$")
+_DEPENDS = re.compile(r"(?i)^[#\s*>-]*" + re.escape(V.depends_on).replace(r"\ ", r"\s+") + r"\b:?(.*)$")
 _HEADING = re.compile(r"^\s*#{1,6}\s")
 
 
@@ -171,7 +179,7 @@ _NUM = re.compile(r"(?<![\w/.-])#(\d+)")
 IS_PR = ("pr", None)
 
 
-_SCENARIOS = re.compile(r"\b(GIVEN|WHEN|THEN)\b|(?im:^[#*\s]*scenarios\b)")
+_SCENARIOS = re.compile(r"\b(GIVEN|WHEN|THEN)\b|(?im:^[#*\s]*" + re.escape(V.scenarios) + r"\b)")
 
 
 def shape(issue, state_of):
@@ -187,7 +195,7 @@ def shape(issue, state_of):
     if not body.strip():
         missing.append("body")
     elif not _SCENARIOS.search(body):
-        missing.append("scenarios (GIVEN/WHEN/THEN or a \"Scenarios\" heading)")
+        missing.append(f"scenarios (GIVEN/WHEN/THEN or a \"{V.scenarios}\" heading)")
     # Empty section ("_No response_" from the template) = no dependencies: not a problem.
     nonexistent = sorted(d for d in dependencies(body)
                          if d != issue.get("number") and state_of.get(d, (None,))[0] is None)
@@ -392,12 +400,12 @@ def stuck_dependencies(issues, state_of, admins):
         reasons = []
         if i["number"] in in_cycle:
             reasons.append("dependency cycle " + " → ".join(f"#{n}" for n in in_cycle[i["number"]])
-                           + ": remove a dependency from one of the `Depends on` lines")
+                           + f": remove a dependency from one of the `{V.depends_on}` lines")
         for d in sorted(dependencies(i["body"])):
             state, why = state_of.get(d, (None, None))
             if d != i["number"] and state == "closed" and why != "completed":
-                reasons.append(f"depends on #{d}, closed as {(why or 'not completed').replace('_', ' ')}"
-                               ": it will never be in main. Remove it from `Depends on`, or reopen it "
+                reasons.append(f"#{d} (in `{V.depends_on}`) is closed as {(why or 'not completed').replace('_', ' ')}"
+                               f": it will never be in main. Remove it from there, or reopen it "
                                "and close it as completed")
         if reasons:
             out.append((i["number"], "; ".join(reasons)))
@@ -459,15 +467,11 @@ def stuck(pr, checks, with_automerge):
     return None
 
 
-# `run-name: "Agent #<issue>"` of the agent wrapper. An `@claude` comment or an old wrapper does
-# not carry it: that run cannot be attributed.
-_RUN_TITLE = re.compile(r"Agent #(\d+)")
-
-
+# `run-name` of the agent wrapper: run_title + issue (default "Agent #<issue>"). An `@claude`
+# comment or an old wrapper does not carry it: that run cannot be attributed.
 def issue_of_run(run):
     """Issue a run of the agent workflow belongs to (by its `display_title`), or None. Pure."""
-    m = _RUN_TITLE.fullmatch(run.get("display_title") or "")
-    return int(m.group(1)) if m else None
+    return V.issue_of_run_title(run.get("display_title"))
 
 
 def attribute(runs):
@@ -527,9 +531,8 @@ def rescuable(no_rescue, reason, checks):
 
 
 def issue_of_pr(pr):
-    """Number N of an `agent/issue-N` PR, or None. Pure."""
-    m = _AGENT_BRANCH.fullmatch(pr["head"]["ref"])
-    return int(m.group(1)) if m else None
+    """Number N of the agent's PR for issue N (branch V.branch(N)), or None. Pure."""
+    return V.issue_of_branch(pr["head"]["ref"])
 
 
 def prs_to_judge(prs, open_issues):
@@ -605,10 +608,9 @@ def orphaned(set_iso, now, grace=ORPHAN_GRACE):
 def type_of(labels):
     """Task type from the `type:*` labels: (type, None), or (None, reason) if there is more than
     one. None = DEFAULT_TYPE. An unknown `type:` is ignored. Pure."""
-    types = sorted({l[len(TYPE_PREFIX):] for l in labels
-                    if l.startswith(TYPE_PREFIX) and l[len(TYPE_PREFIX):] in TYPES})
+    types = sorted({V.type_of_label(l) for l in labels} - {None})
     if len(types) > 1:
-        return None, "a single type (it has " + ", ".join(f"`type:{t}`" for t in types) + ")"
+        return None, "a single type (it has " + ", ".join(f"`{V.type_label(t)}`" for t in types) + ")"
     return (types[0] if types else DEFAULT_TYPE), None
 
 
@@ -735,7 +737,7 @@ _PARTIAL_MARK = re.compile(r"<!-- desarail:partial run=(\d+) -->")
 
 def partial_branch(n):
     """Branch where the agent workflow saves the work of a cut run. Pure."""
-    return f"agent-partial/issue-{n}"
+    return V.partial(n)
 
 
 def partial_mark(run_id):
@@ -1270,7 +1272,7 @@ def main():
             return
     resumes = not dry and previous_pause(repo, queue_wf) is True
     if not admins:
-        print("::warning::RAIL_ADMINS is empty (or only lists RAIL_BOT): no `agent` label counts, "
+        print(f"::warning::RAIL_ADMINS is empty (or only lists RAIL_BOT): no `{AGENT}` label counts, "
               "nothing will be dispatched")
 
     every = [r for page in api(f"repos/{repo}/actions/workflows/{agent_wf}/runs?per_page=50")
@@ -1380,7 +1382,7 @@ def main():
         labels = {l["name"] for l in i["labels"]}
         # `paused` belongs to a human: the queue does not label nor comment it.
         if (IN_PROGRESS not in labels or PAUSED in labels or in_doubt(i["number"], live, unattributed)
-                or f"agent/issue-{i['number']}" in open_branches):
+                or V.branch(i["number"]) in open_branches):
             continue
         set_events = [e for page in api(f"repos/{repo}/issues/{i['number']}/events?per_page=100")
                       for e in page if e["event"] == "labeled" and e["label"]["name"] == IN_PROGRESS]
@@ -1394,9 +1396,9 @@ def main():
             print(f"#{i['number']}: {cuts} consecutive cuts => blocked")
             if not dry:
                 block(i["number"], i["title"], f"{cuts} consecutive cuts: usage limit or credential",
-                      f"The queue marked it `blocked`: {cuts} consecutive cuts (1 turn, USD 0): "
+                      f"The queue marked it `{BLOCKED}`: {cuts} consecutive cuts (1 turn, USD 0): "
                       "usage limit or expired credential. Check the credential; to relaunch, "
-                      "remove `blocked`.")
+                      f"remove `{BLOCKED}`.")
             continue
         if own_cut:
             cut_clock = (pause_until or own_cut[0]).strftime("%H:%MZ")
@@ -1417,9 +1419,9 @@ def main():
             print(f"#{i['number']}: run cut by the turn limit => blocked")
             if not dry:
                 block(i["number"], i["title"], "reached the turn limit (RAIL_MAX_TURNS)",
-                      "The queue marked it `blocked`: the run reached the turn limit "
+                      f"The queue marked it `{BLOCKED}`: the run reached the turn limit "
                       "(`RAIL_MAX_TURNS`) and ended without a PR. Split the issue into smaller "
-                      "steps or raise the limit; to relaunch, remove `blocked`.")
+                      f"steps or raise the limit; to relaunch, remove `{BLOCKED}`.")
             continue
         # Dead runner: not a failure of the agent. Relaunch once; if the issue's previous run was
         # also a relaunched cut, that is two in a row => blocked.
@@ -1433,9 +1435,9 @@ def main():
                 print(f"#{i['number']}: runner died twice in a row => blocked")
                 if not dry:
                     block(i["number"], i["title"], "runner died twice in a row",
-                          f"The queue marked it `blocked`: the runner died twice in a row "
+                          f"The queue marked it `{BLOCKED}`: the runner died twice in a row "
                           f"(runs {previous['id']} and {own['id']}): check the runners. "
-                          "To relaunch, remove `blocked`.")
+                          f"To relaunch, remove `{BLOCKED}`.")
                 continue
             print(f"#{i['number']}: runner died in run {own['id']} => relaunched")
             if not dry:
@@ -1443,7 +1445,7 @@ def main():
                 gh("issue", "comment", str(i["number"]), "-R", repo, "--body",
                    f"The runner died in run {own['id']} (the agent step has no conclusion): not a "
                    "failure of the agent, relaunching once. If it dies again the issue becomes "
-                   "`blocked`.\n" + infra_mark(own["id"]))
+                   f"`{BLOCKED}`.\n" + infra_mark(own["id"]))
             continue
         # Cut with work in progress (job timeout, cancellation or agent error): the agent
         # workflow saved it in agent-partial/issue-N. Relaunch once to continue from there instead
@@ -1461,10 +1463,10 @@ def main():
                 print(f"#{i['number']}: cut twice in a row with work in progress => blocked")
                 if not dry:
                     block(i["number"], i["title"], "cut twice in a row",
-                          f"The queue marked it `blocked`: runs {previous['id']} and "
+                          f"The queue marked it `{BLOCKED}`: runs {previous['id']} and "
                           f"{own['id']} were cut without a PR. The work done is on branch "
                           f"`{partial_branch(i['number'])}`. Split the issue or raise "
-                          "`RAIL_TIMEOUT_MIN`; to relaunch, remove `blocked`.")
+                          f"`RAIL_TIMEOUT_MIN`; to relaunch, remove `{BLOCKED}`.")
                 continue
             print(f"#{i['number']}: run {own['id']} cut with work in progress => relaunched")
             if not dry:
@@ -1472,14 +1474,14 @@ def main():
                 gh("issue", "comment", str(i["number"]), "-R", repo, "--body",
                    f"Run {own['id']} was cut without a PR ({own['conclusion']}). The work done is "
                    f"on `{partial_branch(i['number'])}`: relaunching once to continue from there. "
-                   "If it is cut again the issue becomes `blocked`.\n" + partial_mark(own["id"]))
+                   f"If it is cut again the issue becomes `{BLOCKED}`.\n" + partial_mark(own["id"]))
             continue
         print(f"#{i['number']}: in-progress without a run nor an open PR => blocked")
         if not dry:
             block(i["number"], i["title"], "ended without a PR (or PR closed without merge)",
-                  "The queue marked it `blocked`: the run ended without an open PR "
+                  f"The queue marked it `{BLOCKED}`: the run ended without an open PR "
                   "(or the PR was closed without merge). Read the agent's last comment; "
-                  "to relaunch, remove `blocked`.")
+                  f"to relaunch, remove `{BLOCKED}`.")
 
     # Stuck agent PR: without this, a red PR with auto-merge occupies the repo forever and the
     # queue only says `busy`. With a live run it is not judged: it may be an `@claude` fixing it.
@@ -1513,9 +1515,9 @@ def main():
                    "\"What changes\", \"Out of scope\" and \"What I did NOT do\". A PR that does not "
                    "say what it left out does not merge on its own.")
                 block(n, pr_issue.get("title", ""), f"PR #{p['number']} without the block: {text}",
-                      f"The queue marked it `blocked`: PR #{p['number']} lacks the mandatory "
+                      f"The queue marked it `{BLOCKED}`: PR #{p['number']} lacks the mandatory "
                       f"block ({text}). Auto-merge was disabled; complete the body and remove "
-                      "`blocked`.")
+                      f"`{BLOCKED}`.")
             continue
         reason = stuck(pr, checks, with_automerge)
         if not reason:
@@ -1550,10 +1552,10 @@ def main():
         if not dry:
             title = next((i["title"] for i in open_issues if i["number"] == n), "")
             block(n, title, f"PR #{p['number']} stuck ({reason})",
-                  f"The queue marked it `blocked`: PR #{p['number']} will not merge on its own "
+                  f"The queue marked it `{BLOCKED}`: PR #{p['number']} will not merge on its own "
                   f"({reason}). While it stays open the repo is busy. Fix it (by hand or with "
                   "`@claude` on the PR): once merged, the issue closes on its own. If the PR is "
-                  "closed without merge, removing `blocked` relaunches the issue.")
+                  f"closed without merge, removing `{BLOCKED}` relaunches the issue.")
 
     labeled = [i for i in open_issues if AGENT in {l["name"] for l in i["labels"]}]
     for i in labeled:
@@ -1568,8 +1570,8 @@ def main():
             if d not in state_of:
                 dep = json.loads(gh("api", f"repos/{repo}/issues/{d}", check=False) or "{}")
                 if "pull_request" in dep:
-                    print(f"::warning::#{i['number']}: \"Depends on\" names #{d}, which is a PR: "
-                          "ignored (only issues go after \"Depends on\")")
+                    print(f"::warning::#{i['number']}: \"{V.depends_on}\" names #{d}, which is a PR: "
+                          f"ignored (only issues go after \"{V.depends_on}\")")
                     state_of[d] = IS_PR
                     continue
                 state_of[d] = (dep.get("state"), dep.get("state_reason"))
@@ -1585,7 +1587,7 @@ def main():
     for i in issues:
         if (AGENT in i["labels"] and not set(i["labels"]) & {IN_PROGRESS, BLOCKED, PAUSED}
                 and not _by_admin(i, admins)):
-            print(f"#{i['number']}: `agent` added by {i['labeler'] or 'unknown'}, who is not in "
+            print(f"#{i['number']}: `{AGENT}` added by {i['labeler'] or 'unknown'}, who is not in "
                   "RAIL_ADMINS (or is RAIL_BOT): ignored")
 
     # Shape: an issue without the minimum burns a whole run for the agent to comment "I was
@@ -1599,8 +1601,8 @@ def main():
             i["labels"].append(BLOCKED)
             if not dry:
                 block(i["number"], i["title"], f"malformed: lacks {lacking}",
-                      f"Malformed issue: lacks {lacking}. The queue marked it `blocked` without "
-                      "spending a run; fix the issue and remove `blocked` to relaunch.")
+                      f"Malformed issue: lacks {lacking}. The queue marked it `{BLOCKED}` without "
+                      f"spending a run; fix the issue and remove `{BLOCKED}` to relaunch.")
     # Two `type:*` labels is a shape failure: the model to run it with is unknown.
     for i in issues:
         if set(i["labels"]) & {IN_PROGRESS, BLOCKED, PAUSED} or not _by_admin(i, admins):
@@ -1611,8 +1613,8 @@ def main():
             i["labels"].append(BLOCKED)
             if not dry:
                 block(i["number"], i["title"], f"malformed: {error}",
-                      f"Malformed issue: {error}. The queue marked it `blocked` without "
-                      "spending a run; keep a single `type:*` label and remove `blocked` "
+                      f"Malformed issue: {error}. The queue marked it `{BLOCKED}` without "
+                      f"spending a run; keep a single `{TYPE_PREFIX}*` label and remove `{BLOCKED}` "
                       "to relaunch.")
     # Cycle or discarded dependency: it would wait forever without notice.
     for n, reason in stuck_dependencies(issues, state_of, admins):
@@ -1621,8 +1623,8 @@ def main():
         i["labels"].append(BLOCKED)
         if not dry:
             block(n, i["title"], reason,
-                  f"The queue marked it `blocked`: {reason}. Fix the issue and remove "
-                  "`blocked` to relaunch.")
+                  f"The queue marked it `{BLOCKED}`: {reason}. Fix the issue and remove "
+                  f"`{BLOCKED}` to relaunch.")
     # An in-progress that was not released keeps its slot even if its run is not in the API yet:
     # otherwise two consecutive passes dispatch two issues. A `paused` one is not released (it
     # is not touched), but it does not occupy either: it has no run.
@@ -1634,8 +1636,8 @@ def main():
     # "there is a run, an agent/* PR or an in-progress issue".
     occupying = set(live_in_progress)
     for p in prs:
-        m = _AGENT_BRANCH.fullmatch(p["head"]["ref"])
-        occupying.add(int(m.group(1)) if m else p["head"]["ref"])
+        n = V.issue_of_branch(p["head"]["ref"])
+        occupying.add(n if n is not None else p["head"]["ref"])
     free = slots - max(len(occupying), len(runs))
     busy = free <= 0
     if pause_until:
@@ -1704,7 +1706,7 @@ def rescue(repo, n, pr, sha, reason, provider, labels, envr, k=1, limit=MAX_RESC
              else f"stuck ({reason}): relaunching the agent to fix it")
     gh("issue", "comment", str(n), "-R", repo, "--body",
        f"PR #{pr} {cause}. Rescue {k} of {limit}; if the agent pushes nothing or the limit is "
-       "reached, the issue becomes `blocked`.\n"
+       f"reached, the issue becomes `{BLOCKED}`.\n"
        + rescue_mark(pr, sha))
 
 
