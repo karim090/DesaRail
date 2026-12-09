@@ -113,6 +113,25 @@ class Wiring(unittest.TestCase):
         self.assertLess(fresh, publish_step)
         self.assertIn("GH_TOKEN: ${{ steps.publish_token.outputs.token }}", text[fresh:])
 
+    def test_no_checkout_leaves_the_workflow_token_for_the_agent(self):
+        # checkout v7 stores GITHUB_TOKEN in a file claude-code-action does not clean, and git
+        # then pushes with it instead of the App token: a push by github-actions[bot] starts no
+        # guards and leaves CI waiting for approval (an @claude run did exactly that).
+        text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
+        steps = text.split("      - ")
+        checkouts = [s for s in steps if s.startswith("uses: actions/checkout@")]
+        self.assertGreaterEqual(len(checkouts), 2)
+        for step in checkouts:
+            self.assertIn("persist-credentials: false", step, step.splitlines()[0])
+
+    def test_git_has_the_agent_token_before_the_agent(self):
+        # In @claude mode the action fetches the PR branch before setting up its credential:
+        # without one, a private repo fails the fetch and the agent never starts.
+        text = open(os.path.join(ROOT, ".github", "workflows", "agent.yml")).read()
+        step = text[text.index("name: Git credential for the agent"):text.index("id: agent\n")]
+        self.assertIn("TOKEN: ${{ steps.agent_token.outputs.token }}", step)
+        self.assertIn("git config --local http.https://github.com/.extraheader", step)
+
 
 if __name__ == "__main__":
     unittest.main()
