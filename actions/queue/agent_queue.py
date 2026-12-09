@@ -1089,6 +1089,9 @@ def owner_quota(owner, repo, name, now, token, run=subprocess.run, max_runs=20, 
     return None
 
 
+NOT_REQUIRED = "the `guards` check is not a required status check on the default branch"
+
+
 def preflight(rules, rulesets, bot_id, app_id=None):
     """Why auto-merge is not safe on the default branch, or None. Pure. Fail closed.
 
@@ -1098,7 +1101,9 @@ def preflight(rules, rulesets, bot_id, app_id=None):
     bot_id: numeric id of RAIL_BOT; None if RAIL_BOT is not set; False if it is set but its id
     could not be read (refuses: the bypass check cannot be done).
     app_id: when RAIL_BOT is a GitHub App (`<slug>[bot]`), the App's id: rulesets list an App as
-    an `Integration` bypass actor, not as a User. None = not an App; False = unreadable (refuses).
+    an `Integration` bypass actor, not as a User. None = not an App; False = unreadable, which
+    refuses only if some ruleset has an Integration bypass actor (a private App's `apps/{slug}`
+    is 404 to the queue and to the admin's `gh`; with no Integration actor there is nothing to match).
 
     Auto-merge only waits for the checks the branch REQUIRES: if `guards` is not required, an
     agent PR merges green without ever being judged. A bot that can bypass the rules can merge
@@ -1110,12 +1115,14 @@ def preflight(rules, rulesets, bot_id, app_id=None):
                 for r in rules if isinstance(r, dict) and r.get("type") == "required_status_checks"
                 for c in ((r.get("parameters") or {}).get("required_status_checks") or [])]
     if not any(_is_guards(c) for c in required):
-        return ("the `guards` check is not a required status check on the default branch "
-                f"(required: {', '.join(required) or 'none'})")
+        return f"{NOT_REQUIRED} (required: {', '.join(required) or 'none'})"
     if bot_id is False:
         return "could not read the account id of RAIL_BOT (to check the ruleset bypass list)"
-    if app_id is False:
-        return "could not read the GitHub App behind RAIL_BOT (to check the ruleset bypass list)"
+    integrations = sorted({a.get("actor_id") for rs in rulesets for a in (rs.get("bypass_actors") or [])
+                           if a.get("actor_type") == "Integration"})
+    if app_id is False and integrations:
+        return ("could not read the id of the GitHub App behind RAIL_BOT, so it cannot be told apart "
+                f"from the App bypass actors {integrations} of the rulesets")
     bypassers = {("User", bot_id)} if bot_id is not None else set()
     if app_id is not None:
         bypassers.add(("Integration", app_id))

@@ -854,8 +854,12 @@ class Preflight(unittest.TestCase):
         self.assertIn("bypass actor", q.preflight(GOOD_RULES, [rs], 42, 900))
         self.assertIsNone(q.preflight(GOOD_RULES, [rs], 42, 901))
 
-    def test_unreadable_app_refuses(self):
-        self.assertIn("GitHub App", q.preflight(GOOD_RULES, [], 42, False))
+    def test_unreadable_app_refuses_only_if_an_app_could_bypass(self):
+        # A private App is 404 on apps/{slug}: refusing always would stop every queue using one.
+        self.assertIsNone(q.preflight(GOOD_RULES, [{"bypass_actors": [
+            {"actor_type": "RepositoryRole", "actor_id": 5}]}], 42, False))
+        rs = {"bypass_actors": [{"actor_type": "Integration", "actor_id": 900}]}
+        self.assertIn("GitHub App", q.preflight(GOOD_RULES, [rs], 42, False))
 
     def test_human_merge_skips_the_preflight(self):
         out, _ = self.run_main({"RAIL_AUTOMERGE": "false"}, None)
